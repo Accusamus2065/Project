@@ -131,9 +131,68 @@ function enhanceLotPickers() {
 document.addEventListener('pointerdown', e => { if (!e.target.closest('.lot-picker')) closeLotPicker?.() });
 function newDraft() { return { user_id: state.user.id, hours: '', pieces: [], timed: [] } }
 function captureDraft() { const form = document.querySelector('#entry-form'); if (!form) return; draft = { ...draft, hours: form.elements.hours.value, pieces: [...form.querySelectorAll('.piece-data')].map((row, i) => ({ product_id: Number(row.querySelector('select').value) || '', snapshot_id: draft.pieces[i]?.product_id === Number(row.querySelector('select').value) ? draft.pieces[i]?.snapshot_id : undefined, original_lot: draft.pieces[i]?.product_id === Number(row.querySelector('select').value) ? draft.pieces[i]?.original_lot : undefined, legacy_lot: draft.pieces[i]?.legacy_lot && draft.pieces[i]?.product_id === Number(row.querySelector('select').value), quantity: row.querySelector('input[type=number]').value, lot_number: draft.pieces[i]?.product_id === Number(row.querySelector('select').value) ? (row.querySelector('[data-lot-number]')?.value || '') : '' })), timed: [...form.querySelectorAll('.time-data')].map(row => ({ hours: row.querySelector('input[type="number"]').value, memo: row.querySelector('input[type="text"]').value })), reason: form.elements.reason?.value || '' } }
+function attachBatchSuggestions(input, index) {
+ const menu = document.createElement('div');
+ menu.className = 'lot-menu';
+ menu.id = 'batch-options-' + index;
+ menu.setAttribute('role','listbox');
+ menu.hidden = true;
+ input.after(menu);
+ input.setAttribute('role','combobox');
+ input.setAttribute('aria-autocomplete','list');
+ input.setAttribute('aria-controls',menu.id);
+ input.setAttribute('aria-expanded','false');
+ let numbers = [], active = -1, request = 0;
+ function close() {
+  menu.hidden = true;
+  input.setAttribute('aria-expanded','false');
+  input.removeAttribute('aria-activedescendant');
+  active = -1;
+ }
+ function draw() {
+  close();
+  const matches = numbers.filter(number => number.startsWith(input.value));
+  menu.innerHTML = matches.map((number,i) => `<div class="lot-option" role="option" id="${menu.id}-${i}">${esc(number)}</div>`).join('');
+  menu.hidden = !matches.length;
+  input.setAttribute('aria-expanded',String(!!matches.length));
+ }
+ function choose(option) {
+  input.value = option.textContent;
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+  close();
+ }
+ input.onfocus = async () => {
+  const token = ++request;
+  numbers = [];
+  try {
+   const data = await api('batch-suggestions?product_id=' + input.dataset.product);
+   if (token !== request || document.activeElement !== input) return;
+   numbers = data.numbers;
+   draw();
+  } catch(error) { if (document.activeElement === input) notify(error.message); }
+ };
+ input.onblur = () => { request++; close(); };
+ input.addEventListener('input',draw);
+ menu.onpointerdown = e => e.preventDefault();
+ menu.onclick = e => { const option = e.target.closest('[role=option]'); if (option) choose(option); };
+ input.onkeydown = e => {
+  if (e.key === 'Escape') { close(); return; }
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+   if (menu.hidden) draw();
+   if (menu.hidden) return;
+   e.preventDefault();
+   active = Math.max(0, Math.min(menu.children.length-1, active + (e.key === 'ArrowDown' ? 1 : -1)));
+   Array.from(menu.children).forEach((option,i) => option.classList.toggle('active', i === active));
+   input.setAttribute('aria-activedescendant',menu.children[active].id);
+   menu.children[active].scrollIntoView({block:'nearest'});
+  } else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); choose(menu.children[active]); }
+ };
+}
+
 function entry() {
     const existing = state.reports.find(r => r.user_id === state.user.id); if (!draft && existing) { content(heading('今天的记录已提交', '金额按提交时的单价计算。你可以在工作记录中修正填写内容。') + reportCard(existing) + `<button id="see-reports" class="primary">查看工作记录</button>`); document.querySelector('#see-reports').onclick = () => { page = 'overview'; render() }; return } draft = draft || newDraft(); const employee = state.users.find(u => u.id === draft.user_id) || state.user; const rate = draft.rate ?? employee.rate;
-    content(heading(draft.version ? '修改工作记录' : '记录今天的工作', `${esc(employee.name)} · 当天总工时包含计件工作和计时工作。`) + `<div class="grid"><form id="entry-form"><section class="card"><div class="card-head"><div><h2><span class="step">01</span>计件工作</h2><p>成品按批号分行填写数量；半成品无需批号。</p></div><small>按产品单价计算</small></div>${draft.pieces.length ? '<div class="piece-row row-head"><span>产品 / 规格</span><span>Lot number</span><span>数量</span><span class="amount">金额</span><span></span></div>' : ''}${draft.pieces.map((p, i) => { const l = state.products.find(l => l.id === Number(p.product_id)); return `<div class="piece-row piece-data"><span class="mobile-piece-title">计件项目 ${i + 1}</span><div><select aria-label="第 ${i + 1} 项产品" required>${lotOptions(p.product_id, true)}</select><small class="lot-rate">${l ? `${cash(draft.snapshotPrices?.[p.snapshot_id] ?? draft.prices?.[l.id] ?? l.price)} / ${esc(l.unit)}` : '请选择产品'}</small></div><label class="piece-lot"><span class="mobile-field-label">Lot number</span>${l?.stage==='finished'?`<input data-lot-number data-original-lot="${esc(p.original_lot||'')}" ${p.original_lot && p.original_lot===p.lot_number ? '' : 'pattern="[A-Za-z0-9]+"'} aria-label="第 ${i+1} 项 Lot number" type="text" maxlength="80" autocapitalize="characters" spellcheck="false" value="${esc(p.lot_number||'')}" placeholder="输入批号" ${p.legacy_lot ? '' : 'required'}>`:'<span class="muted">—</span>'}</label><label class="piece-quantity"><span class="mobile-field-label">数量</span><input aria-label="第 ${i + 1} 项数量" inputmode="numeric" type="number" min="1" max="10000000" step="1" value="${esc(p.quantity)}" required></label><span class="amount line-amount">0.00</span><button class="remove" type="button" data-remove-piece="${i}" aria-label="移除计件项">×</button></div>` }).join('')}<button class="add" type="button" id="add-piece" aria-label="添加计件工作">＋ 添加</button></section><section class="card"><div class="card-head"><div><h2><span class="step">02</span>计时工作</h2><p>没有计时工作可跳过。</p></div><small>${cash(rate)} / 小时</small></div>${draft.timed.map((t, i) => `<div class="time-row time-data"><label>小时数<input type="number" inputmode="decimal" min="0.05" max="24" step="0.05" value="${esc(t.hours)}" required></label><label><span id="time-label-${i}">工作备注</span><input aria-labelledby="time-label-${i}" type="text" maxlength="500" placeholder="例如：接种、上包。" value="${esc(t.memo)}" required></label><button class="remove" type="button" data-remove-time="${i}" aria-label="移除计时项">×</button></div>`).join('')}<button class="add" type="button" id="add-time" aria-label="添加计时工作">＋ 添加</button></section><section class="card"><h2><span class="step">03</span>当天总工时</h2><div class="hours-equation"><label>计件工时（小时）<input name="hours" type="number" inputmode="decimal" min="0" max="24" step="0.05"  value="${esc(draft.hours)}"></label><span class="hours-plus" aria-hidden="true">＋</span><div class="hours-auto"><span>计时工时（自动汇总）</span><output id="timed-hours" aria-live="polite">0 小时</output></div></div><div class="hours-result">当天总工时 <output id="total-hours" aria-live="polite">0 小时</output></div><div class="hint">只填写计件工作的时长，上方计时工作自动相加。仅做计时工作时可留空。</div>${draft.version ? `<label class="full">修改原因<input name="reason" maxlength="500" value="${esc(draft.reason)}" required placeholder="填写原因"></label>` : ''}<div id="entry-error" class="error" role="alert"></div></section></form><aside class="card summary" id="entry-summary" tabindex="-1"><div class="summary-label">当天工作产值</div><div class="big-money" id="sum-total">0.00</div><dl><div><dt>计件金额</dt><dd id="sum-pieces">0.00</dd></div><div><dt>计时金额</dt><dd id="sum-time">0.00</dd></div><div><dt>总工时</dt><dd id="sum-hours">—</dd></div></dl><hr><div class="summary-label">平均每小时产值</div><div class="efficiency"><strong id="sum-efficiency">—</strong><small>/ 小时</small></div><div class="summary-result" id="sum-reference"></div><div class="summary-actions"><button class="primary" type="submit" form="entry-form">${draft.version ? '保存修正' : '提交今日记录'} →</button>${draft.version ? '<button class="summary-secondary" type="button" id="cancel-edit">取消修改</button>' : ''}</div><p class="summary-note">${draft.version ? '原有产品和计时工作保留提交时价格。' : '提交后保存当时单价。入库核对结果可在工作记录中查看。'}</p></aside><div class="mobile-submitbar"><div><small>当天产值 / 总工时</small><strong id="mobile-total">0.00 <span> / —</span></strong></div><button type="button" class="primary" id="review-summary">核对并提交</button></div></div>`);
+    content(heading(draft.version ? '修改工作记录' : '记录今天的工作', `${esc(employee.name)} · 当天总工时包含计件工作和计时工作。`) + `<div class="grid"><form id="entry-form"><section class="card"><div class="card-head"><div><h2><span class="step">01</span>计件工作</h2><p>成品按批号分行填写数量；半成品无需批号。</p></div><small>按产品单价计算</small></div>${draft.pieces.length ? '<div class="piece-row row-head"><span>产品 / 规格</span><span>Lot number</span><span>数量</span><span class="amount">金额</span><span></span></div>' : ''}${draft.pieces.map((p, i) => { const l = state.products.find(l => l.id === Number(p.product_id)); return `<div class="piece-row piece-data"><span class="mobile-piece-title">计件项目 ${i + 1}</span><div><select aria-label="第 ${i + 1} 项产品" required>${lotOptions(p.product_id, true)}</select><small class="lot-rate">${l ? `${cash(draft.snapshotPrices?.[p.snapshot_id] ?? draft.prices?.[l.id] ?? l.price)} / ${esc(l.unit)}` : '请选择产品'}</small></div><label class="piece-lot"><span class="mobile-field-label">Lot number</span>${l?.stage==='finished'?`<input data-lot-number autocomplete="off" data-product="${l.id}" data-original-lot="${esc(p.original_lot||'')}" ${p.original_lot && p.original_lot===p.lot_number ? '' : 'pattern="[A-Za-z0-9]+"'} aria-label="第 ${i+1} 项 Lot number" type="text" maxlength="80" autocapitalize="characters" spellcheck="false" value="${esc(p.lot_number||'')}" placeholder="选择或输入新批号" ${p.legacy_lot ? '' : 'required'}>`:'<span class="muted">—</span>'}</label><label class="piece-quantity"><span class="mobile-field-label">数量</span><input aria-label="第 ${i + 1} 项数量" inputmode="numeric" type="number" min="1" max="10000000" step="1" value="${esc(p.quantity)}" required></label><span class="amount line-amount">0.00</span><button class="remove" type="button" data-remove-piece="${i}" aria-label="移除计件项">×</button></div>` }).join('')}<button class="add" type="button" id="add-piece" aria-label="添加计件工作">＋ 添加</button></section><section class="card"><div class="card-head"><div><h2><span class="step">02</span>计时工作</h2><p>没有计时工作可跳过。</p></div><small>${cash(rate)} / 小时</small></div>${draft.timed.map((t, i) => `<div class="time-row time-data"><label>小时数<input type="number" inputmode="decimal" min="0.05" max="24" step="0.05" value="${esc(t.hours)}" required></label><label><span id="time-label-${i}">工作备注</span><input aria-labelledby="time-label-${i}" type="text" maxlength="500" placeholder="例如：接种、上包。" value="${esc(t.memo)}" required></label><button class="remove" type="button" data-remove-time="${i}" aria-label="移除计时项">×</button></div>`).join('')}<button class="add" type="button" id="add-time" aria-label="添加计时工作">＋ 添加</button></section><section class="card"><h2><span class="step">03</span>当天总工时</h2><div class="hours-equation"><label>计件工时（小时）<input name="hours" type="number" inputmode="decimal" min="0" max="24" step="0.05"  value="${esc(draft.hours)}"></label><span class="hours-plus" aria-hidden="true">＋</span><div class="hours-auto"><span>计时工时（自动汇总）</span><output id="timed-hours" aria-live="polite">0 小时</output></div></div><div class="hours-result">当天总工时 <output id="total-hours" aria-live="polite">0 小时</output></div><div class="hint">只填写计件工作的时长，上方计时工作自动相加。仅做计时工作时可留空。</div>${draft.version ? `<label class="full">修改原因<input name="reason" maxlength="500" value="${esc(draft.reason)}" required placeholder="填写原因"></label>` : ''}<div id="entry-error" class="error" role="alert"></div></section></form><aside class="card summary" id="entry-summary" tabindex="-1"><div class="summary-label">当天工作产值</div><div class="big-money" id="sum-total">0.00</div><dl><div><dt>计件金额</dt><dd id="sum-pieces">0.00</dd></div><div><dt>计时金额</dt><dd id="sum-time">0.00</dd></div><div><dt>总工时</dt><dd id="sum-hours">—</dd></div></dl><hr><div class="summary-label">平均每小时产值</div><div class="efficiency"><strong id="sum-efficiency">—</strong><small>/ 小时</small></div><div class="summary-result" id="sum-reference"></div><div class="summary-actions"><button class="primary" type="submit" form="entry-form">${draft.version ? '保存修正' : '提交今日记录'} →</button>${draft.version ? '<button class="summary-secondary" type="button" id="cancel-edit">取消修改</button>' : ''}</div><p class="summary-note">${draft.version ? '原有产品和计时工作保留提交时价格。' : '提交后保存当时单价。入库核对结果可在工作记录中查看。'}</p></aside><div class="mobile-submitbar"><div><small>当天产值 / 总工时</small><strong id="mobile-total">0.00 <span> / —</span></strong></div><button type="button" class="primary" id="review-summary">核对并提交</button></div></div>`);
+    document.querySelectorAll('[data-lot-number]').forEach(attachBatchSuggestions);
     document.querySelector('#add-piece').onclick = () => { captureDraft(); draft.pieces.push({ product_id: '', quantity: '' }); entry(); document.querySelector('.piece-data:last-of-type .lot-trigger')?.focus() }; document.querySelector('#add-time').onclick = () => { captureDraft(); draft.timed.push({ hours: '', memo: '' }); entry(); document.querySelector('.time-data:last-of-type input')?.focus() }; document.querySelectorAll('[data-remove-piece]').forEach(b => b.onclick = () => { captureDraft(); draft.pieces.splice(+b.dataset.removePiece, 1); entry() }); document.querySelectorAll('[data-remove-time]').forEach(b => b.onclick = () => { captureDraft(); draft.timed.splice(+b.dataset.removeTime, 1); entry() }); document.querySelector('#cancel-edit')?.addEventListener('click', () => { dayDrafts.delete(day); draft = null; page = 'overview'; render() });
     const form = document.querySelector('#entry-form'); form.oninput = form.onchange = () => { document.querySelector('#entry-error').textContent = ''; calculate() }; form.onsubmit = saveWorkRecord; document.querySelector('#review-summary').onclick = reviewWorkRecord; enhanceLotPickers(); calculate(); bindDate();
 }
@@ -555,54 +614,66 @@ function normalizeLotInput(event) {
 document.addEventListener('input', normalizeLotInput, true);
 document.addEventListener('compositionend', normalizeLotInput, true);
 
-let batchQuery='', batchRequest=0;
+let batchRequest = 0;
 function batchSearch() {
- ++batchRequest;
- content(heading('批号追溯','按产品浏览批号，或输入完整批号查询生产数量和报工来源。') + `
-  <form id="batch-search" class="card batch-search">
-   <label>生产批号<input data-batch-query autocapitalize="characters" spellcheck="false" name="lot" maxlength="80" value="${esc(batchQuery)}" placeholder="输入完整 Lot number" required></label>
-   <div class="batch-actions"><button class="primary" type="submit">查询批号</button>
-   <button type="button" id="batch-all">查看全部批号</button></div>
+ content(heading('批号追溯', '按生产日期查看各产品的批号和数量，或管理员工可选的批号。') + `
+  <form class="batch-filters" id="batch-filters">
+   <div class="batch-switch" role="radiogroup" aria-label="查看范围">
+    <label><input type="radio" name="scope" value="active" checked><span>在用批号</span></label>
+    <label><input type="radio" name="scope" value="day"><span>按生产日期</span></label>
+    <label><input type="radio" name="scope" value="hidden"><span>已隐藏批号</span></label>
+   </div>
+   <label id="batch-date-field" hidden>生产日期<input id="batch-date" type="date" value="${day}" max="${localDate()}"></label>
   </form><section id="batch-results" aria-live="polite"></section>`);
- const form = document.querySelector('#batch-search');
+ const filters = document.querySelector('#batch-filters');
+ const view = filters.elements.scope;
+ const date = document.querySelector('#batch-date');
  const results = document.querySelector('#batch-results');
  const collator = new Intl.Collator('zh-CN', {numeric:true});
  async function showCatalog() {
   const token = ++batchRequest;
+  const daily = view.value === 'day';
+  const hidden = view.value === 'hidden';
+  document.querySelector('#batch-date-field').hidden = !daily;
+  if (daily && (!date.value || !date.validity.valid)) { results.textContent = '请选择有效的生产日期'; return; }
   results.textContent = '正在加载批号…';
   try {
-   const data = await api('batch-catalog');
+   const query = daily ? 'date=' + date.value : 'view=' + view.value;
+   const data = await api('batch-catalog?' + query);
    if (!results.isConnected || token !== batchRequest) return;
    const products = data.products.sort((a,b) => collator.compare(a.product,b.product));
-   if (!products.length) { results.innerHTML = '<div class="card empty">暂无已填写批号的成品报工记录。</div>'; return; }
-   const count = new Set(products.flatMap(p => p.lots.map(lot => lot.number))).size;
-   results.innerHTML = `<section class="card batch-directory"><header><h2>全部批号</h2><small>${count} 个批号</small></header>
+   const title = daily ? date.value + ' · 生产批号' : hidden ? '已隐藏批号' : '在用批号';
+   results.innerHTML = `<section class="card batch-directory"><header><h2>${esc(title)}</h2><small>${products.length} 项产品</small></header>
     ${products.map(product => `<section class="batch-product"><h3>${esc(product.product)}</h3><div class="batch-links">
      ${product.lots.sort((a,b) => collator.compare(a.number,b.number)).map(lot => `
-      <button type="button" data-batch="${esc(lot.number)}"><strong>${esc(lot.number)}</strong>
-       <span>${esc(lot.quantity)} ${esc(product.unit)}</span><i aria-hidden="true">›</i></button>`).join('')}
-    </div></section>`).join('')}</section>`;
+      <div class="batch-item">${daily ? `<strong>${esc(lot.number)}</strong>` : `<button type="button" data-batch="${esc(lot.number)}">${esc(lot.number)}</button>`}
+       <span>${esc(lot.quantity)} ${esc(product.unit)}</span>
+       ${daily ? '' : `<button class="visibility-action" type="button" data-visibility="${esc(lot.number)}" data-product="${product.product_id}">${hidden ? '恢复' : '隐藏'}</button>`}</div>`).join('')}
+    </div></section>`).join('') || `<p class="muted">${daily ? '当天暂无已填写批号的成品报工。' : '暂无' + title + '。'}</p>`}</section>`;
   } catch (error) {
    if (results.isConnected && token === batchRequest) results.textContent = error.message;
   }
  }
- form.querySelector('#batch-all').onclick = () => {
-  form.elements.lot.value = batchQuery = '';
-  showCatalog();
- };
- results.addEventListener('click', event => {
-  const button = event.target.closest('[data-batch]');
+ filters.onchange = showCatalog;
+ results.onclick = async event => {
+  if (event.target.closest('[data-back]')) return showCatalog();
+  const detail = event.target.closest('[data-batch]');
+  if (detail) return showDetail(detail.dataset.batch);
+  const button = event.target.closest('[data-visibility]');
   if (!button) return;
-  form.elements.lot.value = button.dataset.batch;
-  form.requestSubmit();
- });
+  button.disabled = true;
+  try {
+   await api('batch_visibility', {product_id:Number(button.dataset.product), number:button.dataset.visibility, hidden:view.value === 'active'});
+   if (results.isConnected) await showCatalog();
+  } catch (error) { button.disabled = false; notify(error.message); }
+ };
  showCatalog();
- document.querySelector('#batch-search').onsubmit=async e=>{
-  e.preventDefault(); const token=++batchRequest; batchQuery=e.target.elements.lot.value.trim();const button=e.target.querySelector('button');button.disabled=true;
-  try {const data=await api('batch-search?lot='+encodeURIComponent(batchQuery));if(page!=='batchSearch'||token!==batchRequest)return;
+ async function showDetail(number) {
+  const token = ++batchRequest;
+  try {const data=await api('batch-search?lot='+encodeURIComponent(number));if(!results.isConnected||token!==batchRequest)return;
    document.querySelector('#batch-results').innerHTML = `
     <section class="card batch-result">
-     <h2>批号 ${esc(data.lot_number)}</h2>
+     <div class="card-head"><h2>批号 ${esc(data.lot_number)}</h2><button type="button" data-back>返回列表</button></div>
      ${data.rows.length ? `
       <div class="batch-totals">${data.products.map(p => `
        <div><small>${esc(p.product)}</small><strong>${p.quantity} <small>${esc(p.unit)}</small></strong></div>
@@ -624,6 +695,6 @@ function batchSearch() {
     const rows=[['Lot number','生产日期','产品 / 工序','数量','单位','员工','登录账号','报工单号'],...data.rows.map(r=>[data.lot_number,r.date,r.product,r.quantity,r.unit,r.employee,r.username,r.report_id])];
     const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'}));const a=document.createElement('a');a.href=url;a.download='批号来源明细.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
    });
-  }catch(err){if(page==='batchSearch'&&token===batchRequest)document.querySelector('#batch-results').textContent=err.message}finally{button.disabled=false}
- };
+  }catch(err){if(page==='batchSearch'&&token===batchRequest)document.querySelector('#batch-results').textContent=err.message}
+ }
 }

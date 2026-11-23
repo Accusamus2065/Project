@@ -74,6 +74,23 @@ class NewFeatures(unittest.TestCase):
         self.report(date='2025-09-25', pieces=[dict(product_id=1,quantity=50,lot_number='SHARED')])
         self.report(date='2025-09-26', pieces=[dict(product_id=1,quantity=60,lot_number='SHARED'),dict(product_id=3,quantity=10,lot_number='SHARED')])
         self.act(self.counter,'report',date='2025-09-26',piece_hours=1,pieces=[dict(product_id=1,quantity=20,lot_number='SHARED')])
+        def totals(day):
+            return {p['product_id']: p['lots'] for p in batches.catalog(self.db, self.boss, day)['products']}
+        expected = {1: [dict(number='SHARED', quantity=80)], 3: [dict(number='SHARED', quantity=10)]}
+        self.assertEqual(totals('2025-09-26'), expected)
+        self.assertEqual(totals('2025-09-25'), {1: [dict(number='SHARED', quantity=50)]})
+        visibility = dict(product_id=1, number='shared', hidden=True)
+        with self.assertRaises(core.RuleError):
+            self.act(self.worker, 'batch_visibility', **visibility)
+        self.act(self.boss, 'batch_visibility', **visibility)
+        self.assertEqual(batches.suggestions(self.db, self.worker, 1), {'numbers': []})
+        self.assertEqual(batches.suggestions(self.db, self.worker, 3), {'numbers': ['SHARED']})
+        self.assertEqual(totals('2025-09-26'), expected)
+        self.assertEqual([p['product_id'] for p in batches.catalog(self.db, self.boss, view='hidden')['products']], [1])
+        with self.assertRaisesRegex(core.RuleError, '已隐藏'):
+            self.report(pieces=[dict(product_id=1, quantity=1, lot_number='shared')])
+        self.act(self.boss, 'batch_visibility', **dict(visibility, hidden=False))
+        self.assertEqual(batches.suggestions(self.db, self.worker, 1), {'numbers': ['SHARED']})
         result=batches.search(self.db,self.boss,'SHARED')
         self.assertEqual(len(result['rows']),4)
         self.assertEqual({p['product']:p['quantity'] for p in result['products']},{'2lb平菇':130,'香菇':10})

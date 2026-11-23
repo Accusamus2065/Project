@@ -67,6 +67,9 @@ def initialize(path):
 
         from . import product_flows
         product_flows.initialize(db)
+        db.execute("""CREATE TABLE IF NOT EXISTS hidden_batches(
+            product_id INTEGER NOT NULL REFERENCES products(id), number TEXT NOT NULL,
+            PRIMARY KEY(product_id, number))""")
         db.execute("""CREATE TABLE IF NOT EXISTS counting_settings(
             product_id INTEGER NOT NULL REFERENCES products(id), date TEXT NOT NULL,
             enabled INTEGER NOT NULL CHECK(enabled IN (0,1)),
@@ -589,6 +592,9 @@ def save_report(db, actor, data):
             # Keep an unchanged legacy identifier editable with its original report.
             if not previous or raw_lot != raw_lot.strip() or not lot_number or canonical_lot(previous.get('lot_number', '')) != lot_number:
                 raise RuleError('批号只能包含连续的英文字母和数字，不能含空格或符号')
+        if lot_number and not any(canonical_lot(v.get("lot_number", "")) == lot_number for _, v in matches):
+            if db.execute("SELECT 1 FROM hidden_batches WHERE product_id=? AND number=?", (pid, lot_number)).fetchone():
+                raise RuleError("此产品的批号已隐藏，请选择在用批号或联系经理恢复")
         identity = (pid, lot_number) if lot_number or len(matches)<2 else (pid, '', key)
         # Older reports may contain two independent price snapshots for case variants.
         preserve_variant = (
@@ -736,6 +742,9 @@ def save_workflow(db, user, data):
 
 
 def mutate(db, user, action, data):
+    if action == 'batch_visibility':
+        from . import batches
+        return batches.set_visibility(db, user, data)
     if action == 'counting_setting':
         manager(user)
         pid = number(data.get('id'), '产品', minimum=1)

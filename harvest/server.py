@@ -121,9 +121,14 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self.send(401, {"error": "请先登录"})
             try:
-                if parsed.path == "/api/batch-catalog":
+                if parsed.path in ("/api/batch-catalog", "/api/batch-suggestions"):
                     from . import batches
-                    return self.send(200, batches.catalog(db, user))
+                    query = parse_qs(parsed.query)
+                    db.execute("BEGIN")
+                    if parsed.path.endswith("suggestions"):
+                        return self.send(200, batches.suggestions(db, user, query.get("product_id", [""])[0]))
+                    return self.send(200, batches.catalog(db, user, query.get("date", [None])[0],
+                                                          query.get("view", ["active"])[0]))
                 if parsed.path == "/api/batch-search":
                     from . import batches
                     db.execute('BEGIN')
