@@ -44,6 +44,9 @@ def build(db, user, month, kind, start_date=None, end_date=None):
             raise core.RuleError("不能导出未来月份")
         end = min(last, today).isoformat()
         begin = start.isoformat()
+    if kind == 'purchases':
+        from . import purchasing
+        return purchasing.report(db,month,begin,end,last>today)
     if kind not in ("employees", "products"):
         raise core.RuleError("报表类型无效")
     reports = db.execute(

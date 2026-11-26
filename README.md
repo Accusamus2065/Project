@@ -133,3 +133,9 @@ python3 scripts/create_demo.py data/new-demo.sqlite3
 自行部署与维护见 [部署说明](docs/DEPLOYMENT.md)。项目结构与业务规则见 [技术说明](docs/TECHNICAL-README.md)。
 
 测试方法与上线验证范围见 [检查说明](docs/INPUT-QA.md)。
+
+## 采购管理
+
+经理进入「员工管理 → 添加账号或编辑 → 采购权限」为员工选择「关闭」「仅申请」或「申请、审批及登记」。申请人只能查看自己的采购单。审批通过时选择采购类别，驳回可填写原因。登记实购数量、实际金额、实际采购人并上传凭证后结单。「报表导出 → 采购明细」按申请日期统计，预览显示分类支出，CSV 保留逐单明细。
+
+凭证接受 JPG、PNG、PDF，单文件最多 5 MB。Render 上配置独立私有桶 `PURCHASE_R2_BUCKET`，授权该桶对象读写。可设置 `PURCHASE_R2_ACCESS_KEY_ID`、`PURCHASE_R2_SECRET_ACCESS_KEY`、`PURCHASE_R2_ENDPOINT_URL`，未设置时使用相应的现有 R2 变量。凭证桶应长期保留 receipts/ 对象。应用对已登记凭证设置 1 GB 总量上限；恢复时需同时保留该桶和 SQLite 备份。无云配置的本地环境将凭证放在数据库同目录的「数据库文件名.receipts」文件夹。

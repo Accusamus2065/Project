@@ -15,7 +15,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from . import core, monthly, audit_log
+from . import core, monthly, audit_log, purchasing
 
 WEB = Path(__file__).with_name("web")
 
@@ -29,6 +29,7 @@ class Handler(BaseHTTPRequestHandler):
         cookie=None,
         cache_control="no-store",
         etag=None,
+        filename=None,
     ):
         body = (
             json.dumps(payload, ensure_ascii=False).encode()
@@ -39,6 +40,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", cache_control)
+        if filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
         if etag:
             self.send_header("ETag", etag)
         self.send_header("X-Content-Type-Options", "nosniff")
@@ -95,6 +98,7 @@ class Handler(BaseHTTPRequestHandler):
             "/icon-512.png",
             "/manifest.webmanifest",
             "/audit.js",
+            "/purchases.js",
         ):
             name = {"/": "index.html"}.get(parsed.path, parsed.path[1:])
             mime = {
@@ -121,6 +125,17 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self.send(401, {"error": "请先登录"})
             try:
+                if parsed.path == "/api/purchases":
+                    return self.send(200, purchasing.listing(db,user))
+                if parsed.path == "/api/purchase-receipt":
+                    level = purchasing.require(db,user)
+                    oid = core.number(parse_qs(parsed.query).get("id",[""])[0],"采购单",minimum=1)
+                    row = db.execute("SELECT creator,receipt FROM purchases WHERE id=?", (oid,)).fetchone()
+                    if not row or not row["receipt"] or (level=="apply" and row["creator"]!=user["id"]):
+                        raise core.RuleError("凭证不可用")
+                    body = purchasing.receipt_store(self.server.database,row["receipt"])
+                    ext = row["receipt"].split(".")[-1]
+                    return self.send(200,body,"application/octet-stream",filename=f"purchase-{oid}.{ext}")
                 if parsed.path in ("/api/batch-catalog", "/api/batch-suggestions"):
                     from . import batches
                     query = parse_qs(parsed.query)
@@ -260,7 +275,15 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(415, {"error": "仅接受 JSON 请求"})
         try:
             length = int(self.headers.get("Content-Length", "0"))
-            if not 0 < length <= 100000:
+            limit = 100000
+            if self.path == "/api/purchase_close":
+                with closing(core.connect(self.server.database)) as db:
+                    user, session = self.session(db)
+                    if not user or purchasing.access(db,user) != 'manage' or not secrets.compare_digest(
+                            self.headers.get("X-CSRF-Token",""),session["csrf"]):
+                        return self.send(403, {"error":"无权上传采购凭证"})
+                limit = 6_680_000
+            if not 0 < length <= limit:
                 return self.send(413, {"error": "请求大小无效"})
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):

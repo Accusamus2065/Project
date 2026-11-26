@@ -67,6 +67,8 @@ def initialize(path):
 
         from . import product_flows
         product_flows.initialize(db)
+        from . import purchasing
+        purchasing.initialize(db)
         db.execute("""CREATE TABLE IF NOT EXISTS hidden_batches(
             product_id INTEGER NOT NULL REFERENCES products(id), number TEXT NOT NULL,
             PRIMARY KEY(product_id, number))""")
@@ -742,6 +744,9 @@ def save_workflow(db, user, data):
 
 
 def mutate(db, user, action, data):
+    if action.startswith("purchase_"):
+        from . import purchasing
+        return purchasing.mutate(db,user,action,data)
     if action == 'batch_visibility':
         from . import batches
         return batches.set_visibility(db, user, data)
@@ -912,6 +917,11 @@ def mutate(db, user, action, data):
         else ("products", "*")
     )
     rid = data.get("id") or db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    if action == "user" and "purchase_level" in data:
+        from . import purchasing
+        target = db.execute("SELECT * FROM users WHERE id=?", (rid,)).fetchone()
+        if data["purchase_level"] != purchasing.access(db,target):
+            purchasing.mutate(db,user,"purchase_access",dict(user_id=rid,level=data["purchase_level"]))
     after = dict(
         db.execute(f"SELECT {columns} FROM {table} WHERE id=?", (rid,)).fetchone()
     )
@@ -962,6 +972,8 @@ def state(db, user, day):
     is_manager = user["role"] == "manager"
     inv = inventory(db, day)
     public_user = {k: user[k] for k in ("id", "name", "username", "role", "rate")}
+    from . import purchasing
+    public_user["purchase_level"] = purchasing.access(db,user)
     public_user["can_count"] = can_count(user)
     if user["role"] == "checker":
         public_user.pop("rate")
@@ -1032,7 +1044,9 @@ def state(db, user, day):
             [
                 dict(r)
                 for r in db.execute(
-                    "SELECT id,name,username,role,rate,can_count,deleted FROM users ORDER BY id"
+                    """SELECT u.id,u.name,u.username,u.role,u.rate,u.can_count,u.deleted,
+                       CASE WHEN u.role='manager' THEN 'manage' ELSE coalesce(a.level,'none') END AS purchase_level
+                       FROM users u LEFT JOIN purchase_access a ON a.user_id=u.id ORDER BY u.id"""
                 )
             ]
             if is_manager
