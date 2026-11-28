@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from contextlib import closing
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from wsgiref.util import setup_testing_defaults
-from harvest import core
+from harvest import core, production, purchasing
 from harvest.production import application, prepare
 
 
@@ -57,6 +57,18 @@ class ProductionTests(unittest.TestCase):
         self.assertTrue(status.startswith('200'), status)
         env = {}; setup_testing_defaults(env); env.update(PATH_INFO='/',REQUEST_METHOD='HEAD')
         self.assertEqual(b''.join(self.app(env, lambda *args:None)), b'')
+
+    def test_production_server_accepts_encoded_maximum_receipt(self):
+        waitress = Mock()
+        with patch.dict('sys.modules', {'waitress': waitress}), \
+                patch('harvest.production.prepare', return_value=self.config), \
+                patch('harvest.backup.start'):
+            production.main()
+        fields = dict(id=1, buyer_id=1, bought=1, amount='300', file='')
+        encoded_file_bytes = 4 * ((purchasing.LIMIT + 2) // 3)
+        request_size = len(json.dumps(fields).encode()) + encoded_file_bytes
+        self.assertGreater(waitress.serve.call_args.kwargs['max_request_body_size'], request_size)
+        self.assertGreaterEqual(purchasing.CLOSE_BODY_LIMIT, request_size)
 
     def test_render_requires_disk_unless_explicit_trial(self):
         with patch('pathlib.Path.is_mount', return_value=False):

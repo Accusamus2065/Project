@@ -10,6 +10,8 @@ from . import core, backup
 CATEGORIES = ('新增设备','维修维护','办公用品','生产用品','生活用品','礼品','清洁工具','其他杂项')
 STATES = {'pending':'待审批','approved':'待采购','declined':'已驳回','closed':'已采购'}
 LIMIT = 5_000_000
+# Base64 uses four bytes per three file bytes. Allow space for the JSON fields.
+CLOSE_BODY_LIMIT = 4 * ((LIMIT + 2) // 3) + 16_384
 
 
 def initialize(db):

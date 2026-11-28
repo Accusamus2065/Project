@@ -19,7 +19,25 @@ function storageSize(value) {
 const statusNames = { passed: '核对通过', pending: '待点货', mismatch: '数量有差异', stale: '需重新核对', na: '无需核对', recorded: '已提交' };
 const badge = s => `<span class="badge ${esc(s)}">${statusNames[s] || esc(s)}</span>`;
 function notify(message) { const n = document.querySelector('#notice'); n.textContent = message; n.classList.add('show'); clearTimeout(notify.timer); notify.timer = setTimeout(() => n.classList.remove('show'), 4500) }
-async function api(path, data) { const requestSession = state?.csrf; const res = await fetch('/api/' + path, { method: data ? 'POST' : 'GET', headers: data ? { 'Content-Type': 'application/json', 'X-CSRF-Token': state?.csrf || '' } : {}, body: data ? JSON.stringify(data) : undefined }).catch(() => { throw new Error('网络连接失败，请检查网络后重试') }); const value = await res.json().catch(() => { throw new Error('服务器返回异常，请刷新后重试') }); if (!res.ok) { if (res.status === 401 && path !== 'login' && state?.csrf === requestSession) { state = null; draft = null; dayDrafts.clear(); dateRequest++; modal.close(); login() } throw new Error(value.error || '请求失败') } return value }
+async function api(path, data) {
+ const requestSession = state?.csrf;
+ const res = await fetch('/api/' + path, {
+  method: data ? 'POST' : 'GET',
+  headers: data ? { 'Content-Type': 'application/json', 'X-CSRF-Token': state?.csrf || '' } : {},
+  body: data ? JSON.stringify(data) : undefined
+ }).catch(() => { throw new Error('网络连接失败，请检查网络后重试') });
+ const value = await res.json().catch(() => {
+  if (res.status === 413 && path === 'purchase_close') throw new Error('服务器拒绝了本次上传，请换用较小的凭证后重试');
+  throw new Error('服务器返回异常，请刷新后重试');
+ });
+ if (!res.ok) {
+  if (res.status === 401 && path !== 'login' && state?.csrf === requestSession) {
+   state = null; draft = null; dayDrafts.clear(); dateRequest++; modal.close(); login();
+  }
+  throw new Error(value.error || '请求失败');
+ }
+ return value;
+}
 async function refresh(resetPage = false) {
  const requestedDay = day, request = ++dateRequest, userId = state?.user.id;
  const nextState = await api('state?date=' + requestedDay);

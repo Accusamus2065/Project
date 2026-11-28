@@ -15,5 +15,8 @@ const fn=src.slice(src.indexOf('async function api('),src.indexOf('\nasync funct
  const current=ctx.api('state');pending.shift()(unauthorized);
  await assert.rejects(current,/登录已失效/);
  assert.equal(ctx.state,null);assert.equal(ctx.logins,1);
- console.log('2 session response scenarios passed');
+ const oversized=ctx.api('purchase_close',{});
+ pending.shift()({ok:false,status:413,json:async()=>{throw new SyntaxError('not JSON')}});
+ await assert.rejects(oversized,/较小的凭证/);
+ console.log('Session and receipt upload response scenarios passed');
 })().catch(e=>{console.error(e);process.exitCode=1});

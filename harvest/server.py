@@ -282,7 +282,7 @@ class Handler(BaseHTTPRequestHandler):
                     if not user or purchasing.access(db,user) != 'manage' or not secrets.compare_digest(
                             self.headers.get("X-CSRF-Token",""),session["csrf"]):
                         return self.send(403, {"error":"无权上传采购凭证"})
-                limit = 6_680_000
+                limit = purchasing.CLOSE_BODY_LIMIT
             if not 0 < length <= limit:
                 return self.send(413, {"error": "请求大小无效"})
             data = json.loads(self.rfile.read(length))
