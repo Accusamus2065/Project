@@ -15,7 +15,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from . import core, monthly, audit_log, purchasing
+from . import core, monthly, audit_log, purchasing, repairs, maintenance, external_maintenance
 
 WEB = Path(__file__).with_name("web")
 
@@ -99,6 +99,9 @@ class Handler(BaseHTTPRequestHandler):
             "/manifest.webmanifest",
             "/audit.js",
             "/purchases.js",
+            "/repairs.js",
+            "/maintenance.js",
+            "/external-maintenance.js",
         ):
             name = {"/": "index.html"}.get(parsed.path, parsed.path[1:])
             mime = {
@@ -125,6 +128,21 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self.send(401, {"error": "请先登录"})
             try:
+                if parsed.path == "/api/external-maintenance":
+                    return self.send(200, external_maintenance.listing(db,user))
+                if parsed.path == "/api/maintenance":
+                    return self.send(200, maintenance.listing(db,user))
+                if parsed.path in ("/api/state","/api/repair-pending"):
+                    maintenance.synchronize(db)
+                    db.commit()
+                if parsed.path == "/api/repair-pending":
+                    flags = repairs.permissions(db,user)
+                    pm_count = maintenance.pending_count(db,user,flags)
+                    external_count = external_maintenance.pending_count(db,user,flags)
+                    return self.send(200, {"count": repairs.pending_count(db,user,flags) + pm_count + external_count,
+                                           "pm_count": pm_count,"external_count":external_count})
+                if parsed.path == "/api/repairs":
+                    return self.send(200, repairs.listing(db,user))
                 if parsed.path == "/api/purchases":
                     return self.send(200, purchasing.listing(db,user))
                 if parsed.path == "/api/purchase-receipt":

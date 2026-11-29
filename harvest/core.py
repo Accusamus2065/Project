@@ -72,6 +72,12 @@ def initialize(path):
         product_flows.initialize(db)
         from . import purchasing
         purchasing.initialize(db)
+        from . import repairs
+        repairs.initialize(db)
+        from . import maintenance
+        maintenance.initialize(db)
+        from . import external_maintenance
+        external_maintenance.initialize(db)
         db.execute("""CREATE TABLE IF NOT EXISTS hidden_batches(
             product_id INTEGER NOT NULL REFERENCES products(id), number TEXT NOT NULL,
             PRIMARY KEY(product_id, number))""")
@@ -763,6 +769,15 @@ def save_workflow(db, user, data):
 
 
 def mutate(db, user, action, data):
+    if action.startswith("external_"):
+        from . import external_maintenance
+        return external_maintenance.mutate(db,user,action,data)
+    if action.startswith("pm_"):
+        from . import maintenance
+        return maintenance.mutate(db,user,action,data)
+    if action.startswith("repair_"):
+        from . import repairs
+        return repairs.mutate(db,user,action,data)
     if action.startswith("purchase_"):
         from . import purchasing
         return purchasing.mutate(db,user,action,data)
@@ -818,7 +833,7 @@ def mutate(db, user, action, data):
     before = None
     if action in ("user", "product", "product_delete") and data.get("id"):
         table, columns = (
-            ("users", "id,username,name,role,rate,can_count,can_correct_reports")
+            ("users", "id,username,name,role,rate,can_count,can_correct_reports,repair_create_access,repair_work_access,repair_verify_access")
             if action == "user"
             else ("products", "*")
         )
@@ -935,11 +950,19 @@ def mutate(db, user, action, data):
     else:
         raise RuleError("未知操作")
     table, columns = (
-        ("users", "id,username,name,role,rate,can_count,can_correct_reports")
+        ("users", "id,username,name,role,rate,can_count,can_correct_reports,repair_create_access,repair_work_access,repair_verify_access")
         if action == "user"
         else ("products", "*")
     )
     rid = data.get("id") or db.execute("SELECT last_insert_rowid()").fetchone()[0]
+    if action == "user":
+        from . import repairs
+        for column in repairs.ACCESS.values():
+            if column in data:
+                flag = data[column]
+                if flag not in (0, 1, "0", "1"):
+                    raise RuleError("维修权限无效")
+                db.execute(f"UPDATE users SET {column}=? WHERE id=?", (int(flag), rid))
     if action == "user" and "purchase_level" in data:
         from . import purchasing
         target = db.execute("SELECT * FROM users WHERE id=?", (rid,)).fetchone()
@@ -1050,6 +1073,13 @@ def state(db, user, day):
     inv = inventory(db, day)
     public_user = {k: user[k] for k in ("id", "name", "username", "role", "rate")}
     from . import purchasing
+    from . import repairs
+    public_user["repair_permissions"] = repairs.permissions(db,user)
+    from . import maintenance
+    public_user["pm_pending"] = maintenance.pending_count(db,user,public_user["repair_permissions"])
+    from . import external_maintenance
+    public_user["external_pending"] = external_maintenance.pending_count(db,user,public_user["repair_permissions"])
+    public_user["repair_pending"] = repairs.pending_count(db,user,public_user["repair_permissions"]) + public_user["pm_pending"] + public_user["external_pending"]
     public_user["purchase_level"] = purchasing.access(db,user)
     public_user["can_correct_reports"] = can_correct_reports(user)
     public_user["can_count"] = can_count(user)
@@ -1096,7 +1126,7 @@ def state(db, user, day):
             [
                 dict(r)
                 for r in db.execute(
-                    """SELECT u.id,u.name,u.username,u.role,u.rate,u.can_count,u.can_correct_reports,u.deleted,
+                    """SELECT u.id,u.name,u.username,u.role,u.rate,u.can_count,u.can_correct_reports,u.deleted,u.repair_create_access,u.repair_work_access,u.repair_verify_access,
                        CASE WHEN u.role='manager' THEN 'manage' ELSE coalesce(a.level,'none') END AS purchase_level
                        FROM users u LEFT JOIN purchase_access a ON a.user_id=u.id ORDER BY u.id"""
                 )

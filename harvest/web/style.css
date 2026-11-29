@@ -717,6 +717,7 @@ dialog::backdrop {
 }
 
 #notice {
+    pointer-events: none;
     position: fixed;
     bottom: 25px;
     left: 50%;
@@ -2715,3 +2716,31 @@ input::placeholder, textarea::placeholder { font-weight:400; }
 .purchase-upload:focus-within { outline:2px solid var(--green); outline-offset:2px; }
 .purchase-file-action { flex:none; padding:7px 12px; border-radius:5px; color:var(--green); background:#e8f2e5; }
 .purchase-filename { min-width:0; overflow-wrap:anywhere; color:var(--muted); font-weight:400; }
+
+.repair-count { margin-inline-start:auto; padding:2px 7px; border-radius:12px; color:#862e1c; background:#fbe4da; font-size:.77rem; }
+.repair-facts { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; margin:12px 0 22px; }
+.repair-facts dt { font-size:.82rem; color:#58695f; }
+.repair-facts dd { margin:4px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; }
+.repair-row { flex-wrap:wrap; overflow-wrap:anywhere; }
+.repair-permissions:not([hidden]) { display:grid; gap:12px; }
+@media (max-width:580px) { .repair-facts { grid-template-columns:1fr; } #repair-list .card-head { flex-wrap:wrap; } }
+@media print {
+ body:has(#print-repair) > :not(#modal) { display:none!important; }
+ body:has(#print-repair), #modal:has(#print-repair) { position:static; display:block; overflow:visible; width:auto; max-width:none; height:auto; max-height:none; box-shadow:none; border:none; }
+ #modal:has(#print-repair)::backdrop { background:none; backdrop-filter:none; }
+ #modal:has(#print-repair) button { display:none; }
+ #modal:has(#print-repair) .repair-facts > div { break-inside:avoid; }
+}
+
+.pm-tabs,.pm-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.pm-tabs { margin:0 0 12px; }
+.pm-asset { border-top:1px solid var(--line); padding:16px 0; overflow-wrap:anywhere; }
+.pm-asset h3,.pm-asset p { margin:6px 0; }
+.pm-asset ul { padding:0; list-style:none; }
+.pm-asset li { display:flex; flex-wrap:wrap; gap:8px; justify-content:space-between; padding:8px 0; }
+.pm-asset small { display:block; color:#58695f; }
+#pm-panel .repair-row > div { min-width:0; overflow-wrap:anywhere; }
+@media print { .pm-print-task + .pm-print-task { break-before:page; } }
+.external-confirm { display:flex; align-items:center; gap:10px; }
+.external-confirm input[type=checkbox] { flex:none; width:20px; height:20px; }
+#external-list .repair-row > div { min-width:0; overflow-wrap:anywhere; }
