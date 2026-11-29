@@ -9,7 +9,7 @@ path=Path(sys.argv[1] if len(sys.argv)>1 else 'data/fresh-demo.sqlite3')
 if path.exists():
     raise SystemExit('Target exists; choose a new demo filename.')
 core.initialize(path)
-today=dt.date.today(); start=today.replace(day=1).isoformat()
+today=core.business_today(); start=today.replace(day=1).isoformat()
 with core.connect(path) as db:
     hashed=core.password_hash('Harvest2026!')
     for username,name,role,rate in [('manager','陈经理','manager',2000),('employee','林晓','employee',1760),('employee2','王明','employee',1850),('checker','李点货','checker',0)]:
@@ -28,7 +28,7 @@ with core.connect(path) as db:
         harvested=[(a['harvest_id'],20),(c['harvest_id'],12)]
         sealed=[(a['seal_id'],100-days_ago*10),(b['seal_id'],40),(c['seal_id'],80 if days_ago else 78)]
         for who,items in [(worker,harvested+packed),(sealer,sealed)]:
-            core.mutate(db,who,'report',dict(date=day,piece_hours=6.5,timed=[dict(hours=1.5,memo='整理工作台、清洁设备')],pieces=[dict(product_id=pid,quantity=n) for pid,n in items]))
+            core.mutate(db,boss,'report',dict(user_id=who['id'],reason='初始化演示报工',date=day,piece_hours=6.5,timed=[dict(hours=1.5,memo='整理工作台、清洁设备')],pieces=[dict(product_id=pid,quantity=n) for pid,n in items]))
         for r in core.inventory(db,day):
             if r['stage'] != 'finished':continue
             if days_ago==0 and r['id']==c['harvest_id']:continue

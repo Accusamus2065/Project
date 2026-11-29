@@ -1,4 +1,5 @@
 """A complete shift, using independent temporary databases and real business actions."""
+from tests.legacy_fixture import workday
 import csv
 import io
 import unittest
@@ -22,8 +23,9 @@ class RealProductionDay(unittest.TestCase):
         w = self.workflow()
         h, p, s = [w[k + '_id'] for k in ('harvest', 'pack', 'seal')]
         # Yesterday's picking is paid, but never added to finished production.
-        self.run_action(self.worker, 'report', self.report(date=self.yesterday,
-            pieces=[dict(product_id=h, quantity=12)]))
+        with workday(self.yesterday):
+            self.run_action(self.worker, 'report', self.report(date=self.yesterday,
+                pieces=[dict(product_id=h, quantity=12)]))
         # Two workers pack; a third person seals everything the same day.
         self.run_action(self.worker, 'report', self.report(pieces=[dict(product_id=p, quantity=60)]))
         self.run_action(self.other, 'report', self.report(pieces=[dict(product_id=p, quantity=40)]))

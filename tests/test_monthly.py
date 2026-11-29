@@ -1,3 +1,4 @@
+from tests.legacy_fixture import workday
 from tests.legacy_fixture import product as legacy_product
 import csv
 import io
@@ -19,6 +20,9 @@ class MonthlyReports(unittest.TestCase):
     def tearDown(self):
         self.db.close();self.temp.cleanup()
     def act(self,user,action,data):
+        if action == "report":
+            with workday(data["date"]), self.db:
+                return core.mutate(self.db, user, action, data)
         with self.db:return core.mutate(self.db,user,action,data)
     def report(self,day,qty=10):
         self.act(self.worker,'report',{'date':day,'piece_hours':6.5,'pieces':[{'product_id':1,'quantity':qty}],'timed':[{'hours':1.5,'memo':'接种'}]})

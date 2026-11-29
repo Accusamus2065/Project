@@ -1,3 +1,4 @@
+from tests.legacy_fixture import workday
 import datetime as dt
 import json
 import sqlite3
@@ -10,7 +11,7 @@ class BusinessRules(unittest.TestCase):
     def setUp(self):
         self.tmp=tempfile.TemporaryDirectory();self.path=Path(self.tmp.name)/'test.db'
         core.initialize(self.path);self.db=core.connect(self.path)
-        self.day=dt.date.today().isoformat();self.yesterday=(dt.date.today()-dt.timedelta(days=1)).isoformat()
+        self.day=core.business_today().isoformat();self.yesterday=(core.business_today()-dt.timedelta(days=1)).isoformat()
         for name,role,rate in [('boss','manager',2000),('worker','employee',1760),('other','employee',1850),('counter','checker',0)]:
             self.db.execute('INSERT INTO users(username,name,role,rate,password) VALUES(?,?,?,?,?)',(name,name,role,rate,'unused'))
         self.db.execute('INSERT INTO products(product,price,start_date) VALUES(?,?,?)',('三磅香菇',106,self.yesterday))
@@ -49,7 +50,8 @@ class BusinessRules(unittest.TestCase):
         self.assertEqual((r['amount'],r['minutes']),(12604,480))
         with core.connect(self.path) as db:self.assertEqual(db.execute('SELECT amount FROM reports').fetchone()[0],12604)
     def test_daily_intake_not_cumulative_and_multiple_workers(self):
-        self.run_action(self.worker,'report',self.report(date=self.yesterday))
+        with workday(self.yesterday):
+            self.run_action(self.worker,'report',self.report(date=self.yesterday))
         self.run_action(self.worker,'report',self.report())
         self.run_action(self.other,'report',self.report(pieces=[{'product_id':1,'quantity':6}]))
         row=core.inventory(self.db,self.day)[0]
@@ -113,7 +115,7 @@ class BusinessRules(unittest.TestCase):
             with self.assertRaises(core.RuleError):self.run_action(actor,'report',payload)
         self.assertEqual(core.state(self.db,self.other,self.day)['reports'],[])
     def test_invalid_inputs_atomic(self):
-        for change in [{'piece_hours':-1},{'piece_hours':24},{'piece_hours':'NaN'},{'pieces':[{'product_id':1,'quantity':.5}]},{'pieces':[{'product_id':1,'quantity':1},{'product_id':1,'quantity':2,'snapshot_id':'fake'}]},{'pieces':[],'timed':[]},{'date':(dt.date.today()+dt.timedelta(days=1)).isoformat()}]:
+        for change in [{'piece_hours':-1},{'piece_hours':24},{'piece_hours':'NaN'},{'pieces':[{'product_id':1,'quantity':.5}]},{'pieces':[{'product_id':1,'quantity':1},{'product_id':1,'quantity':2,'snapshot_id':'fake'}]},{'pieces':[],'timed':[]},{'date':(core.business_today()+dt.timedelta(days=1)).isoformat()}]:
             with self.assertRaises(core.RuleError):self.run_action(self.worker,'report',self.report(**change))
         self.assertEqual(self.db.execute('SELECT COUNT(*) FROM reports').fetchone()[0],0)
         for val in (-1,.5,'NaN',10000001):
@@ -121,7 +123,8 @@ class BusinessRules(unittest.TestCase):
     def test_product_start_date_and_stop_preserve_history(self):
         self.run_action(self.boss,'product',{'product':'新品','process':'harvest','price':1.2,'start_date':self.day})
         self.run_action(self.worker,'report',self.report(pieces=[{'product_id':3,'quantity':1}]))
-        with self.assertRaises(core.RuleError):self.run_action(self.other,'report',self.report(date=self.yesterday,pieces=[{'product_id':3,'quantity':1}]))
+        with workday(self.yesterday):
+            with self.assertRaises(core.RuleError):self.run_action(self.other,'report',self.report(date=self.yesterday,pieces=[{'product_id':3,'quantity':1}]))
         self.run_action(self.boss,'product_delete',{'id':3,'confirm_name':self.db.execute('SELECT product FROM products WHERE id=?',(3,)).fetchone()[0]})
         self.run_action(self.worker,'report',self.report(version=1,reason='修改',pieces=[{'product_id':3,'quantity':2}]))
         with self.assertRaises(core.RuleError):self.run_action(self.other,'report',self.report(pieces=[{'product_id':3,'quantity':1}]))
@@ -160,7 +163,7 @@ class BusinessRules(unittest.TestCase):
         payload={'date':self.day,'product_id':1,'quantity':10,'memo':'现场售出','version':0}
         for actor in (self.worker,self.counter):
             with self.assertRaises(core.RuleError):self.run_action(actor,'direct_sale',payload)
-        for change in ({'quantity':-1},{'quantity':.5},{'quantity':'NaN'},{'memo':''},{'product_id':999},{'date':(dt.date.today()+dt.timedelta(days=1)).isoformat()}):
+        for change in ({'quantity':-1},{'quantity':.5},{'quantity':'NaN'},{'memo':''},{'product_id':999},{'date':(core.business_today()+dt.timedelta(days=1)).isoformat()}):
             with self.assertRaises(core.RuleError):self.run_action(self.boss,'direct_sale',{**payload,**change})
         self.run_action(self.boss,'direct_sale',payload)
         with self.assertRaises(core.RuleError):self.run_action(self.boss,'direct_sale',payload)
@@ -209,7 +212,8 @@ class Migration(unittest.TestCase):
                 self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
                 row=core.inventory(db,'2026-01-01')[0];self.assertEqual(row['expected'],5);self.assertEqual(row['actual'],None)
                 actor=db.execute('SELECT * FROM users').fetchone();r=core.state(db,actor,'2026-01-01')['reports'][0]
-                core.save_report(db,actor,{'date':'2026-01-01','piece_hours':1,'version':1,'reason':'确认','pieces':r['pieces'],'timed':[]})
+                with workday('2026-01-02'):
+                    core.save_report(db,actor,{'date':'2026-01-01','piece_hours':1,'version':1,'reason':'确认','pieces':r['pieces'],'timed':[]})
                 self.assertEqual(db.execute('SELECT amount FROM reports').fetchone()[0],662)
                 db.execute("INSERT INTO users(id,username,name,role,rate,password) VALUES(2,'checker','点货员','checker',0,'hash')")
 

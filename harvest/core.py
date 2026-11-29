@@ -8,6 +8,7 @@ import os
 import sqlite3
 from decimal import Decimal, DecimalException, Inexact, localcontext, ROUND_HALF_UP
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 
 class RuleError(Exception):
@@ -43,6 +44,8 @@ def initialize(path):
             db.execute("ALTER TABLE users ADD COLUMN deleted INTEGER NOT NULL DEFAULT 0 CHECK(deleted IN (0,1))")
         if "can_count" not in {r["name"] for r in db.execute("PRAGMA table_info(users)")}:
             db.execute("ALTER TABLE users ADD COLUMN can_count INTEGER NOT NULL DEFAULT 0 CHECK(can_count IN (0,1))")
+        if "can_correct_reports" not in {r["name"] for r in db.execute("PRAGMA table_info(users)")}:
+            db.execute("ALTER TABLE users ADD COLUMN can_correct_reports INTEGER NOT NULL DEFAULT 0 CHECK(can_correct_reports IN (0,1))")
         # Preserve existing counting accounts and history under the employee role.
         db.execute("UPDATE users SET role='employee',can_count=1 WHERE role='checker'")
         product_columns = {r['name'] for r in db.execute('PRAGMA table_info(products)')}
@@ -123,10 +126,14 @@ def number(value, label, scale=1, minimum=0, maximum=10000000):
         raise RuleError(f"{label}格式或范围不正确")
 
 
-def date(value):
+def business_today():
+    return dt.datetime.now(ZoneInfo("America/Toronto")).date()
+
+
+def date(value, *, today=None):
     try:
         parsed = dt.date.fromisoformat(value)
-        if parsed.isoformat() != value or parsed > dt.date.today():
+        if parsed.isoformat() != value or parsed > (today or dt.date.today()):
             raise ValueError()
         return value
     except (ValueError, TypeError):
@@ -513,22 +520,34 @@ def canonical_lot(value):
 def save_report(db, actor, data):
     if actor["role"] not in ("manager", "employee"):
         raise RuleError("点货员请使用当天入库点货入口")
-    day = date(data.get("date"))
+    today = business_today()
+    day = date(data.get("date"), today=today)
     uid = number(data.get("user_id", actor["id"]), "员工", minimum=1)
-    if uid != actor["id"]:
-        manager(actor)
+    privileged = can_correct_reports(actor)
+    if uid != actor["id"] and not privileged:
+        raise RuleError("只能填写自己的工作记录")
     employee = db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
     if not employee or employee["role"] == "checker":
         raise RuleError("员工不存在")
+    if actor["role"] != "manager" and uid != actor["id"] and employee["role"] != "employee":
+        raise RuleError("仅可代员工填写工作记录")
     old = db.execute(
         "SELECT * FROM reports WHERE user_id=? AND date=?", (uid, day)
     ).fetchone()
+    age = (today - dt.date.fromisoformat(day)).days
+    if not privileged:
+        if not old and age:
+            raise RuleError("只能新增当天的工作记录，补录请联系主管")
+        if old and age > 1:
+            raise RuleError("已超过次日修改期限，请联系主管")
     if employee["deleted"] and not old:
         raise RuleError("账号已删除，不能新增工作记录")
     if old:
         reason = text(data.get("reason"), "修改原因", 500)
         if data.get("version") != old["version"]:
             raise RuleError("记录已更新，请刷新后重试")
+    elif age or uid != actor["id"]:
+        reason = text(data.get("reason"), "补录或代填原因", 500)
     else:
         reason = ""
     piece_minutes = (
@@ -799,7 +818,7 @@ def mutate(db, user, action, data):
     before = None
     if action in ("user", "product", "product_delete") and data.get("id"):
         table, columns = (
-            ("users", "id,username,name,role,rate,can_count")
+            ("users", "id,username,name,role,rate,can_count,can_correct_reports")
             if action == "user"
             else ("products", "*")
         )
@@ -815,6 +834,10 @@ def mutate(db, user, action, data):
         if permission not in (0, 1, "0", "1"):
             raise RuleError("点货权限无效")
         permission = int(permission)
+        correction = data.get("can_correct_reports", before["can_correct_reports"] if before else 0)
+        if correction not in (0, 1, "0", "1"):
+            raise RuleError("工作记录补录权限无效")
+        correction = int(correction)
         if data.get("id"):
             uid = number(data["id"], "员工", minimum=1)
             old = db.execute(
@@ -822,7 +845,7 @@ def mutate(db, user, action, data):
             ).fetchone()
             if not old:
                 raise RuleError("员工不存在")
-            db.execute("UPDATE users SET name=?,rate=?,can_count=? WHERE id=?", (name, rate, permission, uid))
+            db.execute("UPDATE users SET name=?,rate=?,can_count=?,can_correct_reports=? WHERE id=?", (name, rate, permission, correction, uid))
             if data.get("password"):
                 db.execute(
                     "UPDATE users SET password=? WHERE id=?",
@@ -835,8 +858,8 @@ def mutate(db, user, action, data):
             if role not in ("employee", "manager"):
                 raise RuleError("角色无效")
             db.execute(
-                "INSERT INTO users(username,name,role,rate,password,can_count) VALUES(?,?,?,?,?,?)",
-                (username, name, role, rate, password_hash(data.get("password")), permission),
+                "INSERT INTO users(username,name,role,rate,password,can_count,can_correct_reports) VALUES(?,?,?,?,?,?,?)",
+                (username, name, role, rate, password_hash(data.get("password")), permission, correction),
             )
     elif action == "product":
         price = number(data.get("price"), "计件单价", 100)
@@ -912,7 +935,7 @@ def mutate(db, user, action, data):
     else:
         raise RuleError("未知操作")
     table, columns = (
-        ("users", "id,username,name,role,rate,can_count")
+        ("users", "id,username,name,role,rate,can_count,can_correct_reports")
         if action == "user"
         else ("products", "*")
     )
@@ -968,31 +991,22 @@ def counting_inventory(inv):
             ]
 
 
-def state(db, user, day):
-    is_manager = user["role"] == "manager"
-    inv = inventory(db, day)
-    public_user = {k: user[k] for k in ("id", "name", "username", "role", "rate")}
-    from . import purchasing
-    public_user["purchase_level"] = purchasing.access(db,user)
-    public_user["can_count"] = can_count(user)
-    if user["role"] == "checker":
-        public_user.pop("rate")
-        return {
-            "user": public_user,
-            "date": day,
-            "products": [],
-            "reports": [],
-            "users": [],
-            "audit": [],
-            "inventory": counting_inventory(inv),
-        }
+def can_correct_reports(user):
+    return user["role"] == "manager" or (
+        user["role"] == "employee" and bool(dict(user).get("can_correct_reports"))
+    )
+
+
+def report_rows(db, day, inv, *, user_id=None, employees_only=False):
     query = (
         "SELECT r.*,u.name FROM reports r JOIN users u ON u.id=r.user_id WHERE r.date=?"
     )
     params = [day]
-    if not is_manager:
+    if user_id is not None:
         query += " AND r.user_id=?"
-        params.append(user["id"])
+        params.append(user_id)
+    if employees_only:
+        query += " AND u.role='employee'"
     reports = []
     for r in db.execute(query + " ORDER BY r.id", params):
         r = dict(r)
@@ -1015,6 +1029,43 @@ def state(db, user, day):
             else "na"
         )
         reports.append(r)
+    return reports
+
+
+def report_correction(db, actor, day):
+    if not can_correct_reports(actor):
+        raise RuleError("无工作记录补录权限")
+    employee_only = actor["role"] != "manager"
+    query = "SELECT id,name,username,rate,role,deleted FROM users"
+    if employee_only:
+        query += " WHERE role='employee'"
+    return {
+        "employees": [dict(r) for r in db.execute(query + " ORDER BY id")],
+        "reports": report_rows(db, day, inventory(db, day), employees_only=employee_only),
+    }
+
+
+def state(db, user, day):
+    is_manager = user["role"] == "manager"
+    inv = inventory(db, day)
+    public_user = {k: user[k] for k in ("id", "name", "username", "role", "rate")}
+    from . import purchasing
+    public_user["purchase_level"] = purchasing.access(db,user)
+    public_user["can_correct_reports"] = can_correct_reports(user)
+    public_user["can_count"] = can_count(user)
+    if user["role"] == "checker":
+        public_user.pop("rate")
+        return {
+            "user": public_user,
+            "business_date": business_today().isoformat(),
+            "date": day,
+            "products": [],
+            "reports": [],
+            "users": [],
+            "audit": [],
+            "inventory": counting_inventory(inv),
+        }
+    reports = report_rows(db, day, inv, user_id=None if is_manager else user["id"])
     from . import product_flows, backup
     database = db.execute("PRAGMA database_list").fetchone()[2]
     current_settings = {r['product_id']: bool(r['enabled']) for r in db.execute(
@@ -1035,6 +1086,7 @@ def state(db, user, day):
             else []
         ),
         "user": public_user,
+        "business_date": business_today().isoformat(),
         "date": day,
         "products": [dict(r) | {"count_enabled": r["stage"] == "finished" or current_settings.get(r["id"], False)}
                      for r in db.execute("SELECT * FROM products ORDER BY product,id")],
@@ -1044,7 +1096,7 @@ def state(db, user, day):
             [
                 dict(r)
                 for r in db.execute(
-                    """SELECT u.id,u.name,u.username,u.role,u.rate,u.can_count,u.deleted,
+                    """SELECT u.id,u.name,u.username,u.role,u.rate,u.can_count,u.can_correct_reports,u.deleted,
                        CASE WHEN u.role='manager' THEN 'manage' ELSE coalesce(a.level,'none') END AS purchase_level
                        FROM users u LEFT JOIN purchase_access a ON a.user_id=u.id ORDER BY u.id"""
                 )

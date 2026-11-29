@@ -167,11 +167,12 @@ class Handler(BaseHTTPRequestHandler):
                             200, monthly.to_csv(report), "text/csv; charset=utf-8"
                         )
                     return self.send(200, report)
-                day = core.date(
-                    parse_qs(parsed.query).get("date", [dt.date.today().isoformat()])[0]
-                )
+                today = core.business_today()
+                day = core.date(parse_qs(parsed.query).get("date", [today.isoformat()])[0], today=today)
                 # All totals and reconciliation signatures must share one read snapshot.
                 db.execute("BEGIN")
+                if parsed.path == "/api/report-correction":
+                    return self.send(200, core.report_correction(db, user, day))
                 data = core.state(db, user, day)
                 if parsed.path == "/api/state":
                     data["csrf"] = session["csrf"]
@@ -403,7 +404,7 @@ def seed(path):
                 "INSERT INTO users(username,name,role,rate,password) VALUES(?,?,?,?,?)",
                 (username, name, role, rate, core.password_hash("Harvest2026!")),
             )
-        today = dt.date.today().isoformat()
+        today = core.business_today().isoformat()
         for product, price in [("两磅平菇", 100), ("三磅香菇", 106), ("金针菇", 85)]:
             db.execute(
                 "INSERT INTO products(product,price,start_date) VALUES(?,?,?)",

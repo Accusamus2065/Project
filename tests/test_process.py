@@ -1,3 +1,4 @@
+from tests.legacy_fixture import workday
 from tests.legacy_fixture import product as legacy_product
 import unittest
 from tests import test_core
@@ -43,7 +44,8 @@ class ProcessRules(unittest.TestCase):
         self.run_action(self.boss,'process_link',self.link())
         with self.assertRaises(core.RuleError):self.run_action(self.boss,'process_link',self.link())
         self.assertEqual(core.process_checks(self.db,self.yesterday),[])
-        self.run_action(self.worker,'report',self.report(date=self.yesterday,pieces=[{'product_id':3,'quantity':100}]))
+        with workday(self.yesterday):
+            self.run_action(self.worker,'report',self.report(date=self.yesterday,pieces=[{'product_id':3,'quantity':100}]))
         self.run_action(self.other,'report',self.report(pieces=[{'product_id':1,'quantity':100}]))
         r=core.process_checks(self.db,self.day)[0]
         self.assertEqual((r['packed'],r['sealed'],r['difference']),(0,100,100))
@@ -68,7 +70,8 @@ class ProcessRules(unittest.TestCase):
             self.run_action(self.boss,'report',self.report(user_id=self.other['id'],version=1,reason='补报',pieces=[{'product_id':1,'quantity':10}]))
         # The sole sealer can correct their own quantity; another date can have another sealer.
         self.run_action(self.worker,'report',self.report(version=1,reason='数量修正',pieces=[{'product_id':1,'quantity':90}]))
-        self.run_action(self.other,'report',self.report(date=self.yesterday,pieces=[{'product_id':1,'quantity':10}]))
+        with workday(self.yesterday):
+            self.run_action(self.other,'report',self.report(date=self.yesterday,pieces=[{'product_id':1,'quantity':10}]))
         # Wrong attribution can be corrected by removing the old sealing item before reassignment.
         self.run_action(self.worker,'report',self.report(version=2,reason='登记人修正',pieces=[{'product_id':3,'quantity':10}]))
         self.run_action(self.other,'report',self.report(version=1,reason='登记人修正',pieces=[{'product_id':1,'quantity':90}]))

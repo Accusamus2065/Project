@@ -1,3 +1,4 @@
+from tests.legacy_fixture import workday
 import datetime as dt
 import json
 import tempfile
@@ -15,10 +16,13 @@ class NewFeatures(unittest.TestCase):
         self.boss,self.worker,self.counter=self.db.execute('SELECT * FROM users ORDER BY id').fetchall()
         for name,stage in [('2lb平菇','finished'),('分装','semi')]:
             self.db.execute('INSERT INTO products(product,stage,price,start_date) VALUES(?,?,?,?)',(name,stage,100,'2024-01-01'))
-        self.db.commit();self.today=dt.date.today().isoformat()
+        self.db.commit();self.today=core.business_today().isoformat()
     def tearDown(self):
         self.db.close();self.tmp.cleanup()
     def act(self,actor,action,**data):
+        if action == "report":
+            with workday(data["date"]), self.db:
+                return core.mutate(self.db, actor, action, data)
         with self.db:return core.mutate(self.db,actor,action,data)
     def report(self,date=None,**kw):
         return self.act(self.worker,'report',date=date or self.today,piece_hours=1,pieces=kw.pop('pieces',[dict(product_id=1,quantity=50,lot_number='A'),dict(product_id=1,quantity=60,lot_number='B')]),**kw)
