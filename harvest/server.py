@@ -90,6 +90,7 @@ class Handler(BaseHTTPRequestHandler):
             "/",
             "/app.js",
             "/style.css",
+            "/schedule-print.css",
             "/favicon.svg",
             "/nebo-logo.webp",
             "/nebo-icon.png",
