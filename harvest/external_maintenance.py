@@ -1,6 +1,7 @@
 """External service appointments, attendance and inspection report sign-off."""
 import datetime as dt
 
+from . import service_history
 from . import core, repairs
 
 
@@ -14,14 +15,13 @@ def initialize(db):
         report_received INTEGER NOT NULL DEFAULT 0 CHECK(report_received IN (0,1)),
         verified_by TEXT, verified TEXT,
         CHECK(status<>'closed' OR report_received=1))""")
+    if "equipment_id" not in {r["name"] for r in db.execute("PRAGMA table_info(external_maintenance)")}:
+        db.execute("ALTER TABLE external_maintenance ADD COLUMN equipment_id INTEGER REFERENCES pm_equipment(id)")
     db.execute("CREATE INDEX IF NOT EXISTS external_maintenance_due ON external_maintenance(status,remind_on)")
 
 
 def pending_count(db,user,flags):
-    return db.execute("""SELECT count(*) FROM external_maintenance WHERE
-        (? AND ((status='planned' AND remind_on<=?) OR status='booked')) OR
-        (? AND status='review' AND visitor_recorder<>?)""",
-        (flags["repair"],core.business_today().isoformat(),flags["verify"],user["id"])).fetchone()[0]
+    return service_history.pending(db,"external",user,flags)
 
 
 def listing(db,user):
@@ -30,8 +30,8 @@ def listing(db,user):
         raise core.RuleError("没有第三方维护权限")
     return {"permissions":{"work":flags["repair"],"verify":flags["verify"]},
             "today":core.business_today().isoformat(),
-            "orders":[dict(row) for row in db.execute(
-                "SELECT * FROM external_maintenance ORDER BY remind_on,id")]}
+            "orders":service_history.attach(db,"external",[dict(row) for row in db.execute(
+                "SELECT * FROM external_maintenance ORDER BY remind_on,id")])}
 
 
 def calendar_value(value, appointment=False):
@@ -57,10 +57,11 @@ def mutate(db,user,action,data):
     name = user["name"]
     detail = {}
     if action == "external_create":
-        equipment = core.text(data.get("equipment"),"设备名称",120)
+        from .maintenance import select_equipment
+        equipment_id,equipment = select_equipment(db,data)
         remind_on = calendar_value(data.get("remind_on"))
-        oid = db.execute("""INSERT INTO external_maintenance(equipment,remind_on,status,created_by,created)
-            VALUES(?,?,'planned',?,?)""",(equipment,remind_on,name,now)).lastrowid
+        oid = db.execute("""INSERT INTO external_maintenance(equipment_id,equipment,remind_on,status,created_by,created)
+            VALUES(?,?,?,'planned',?,?)""",(equipment_id,equipment,remind_on,name,now)).lastrowid
         detail.update(equipment=equipment,remind_on=remind_on)
     else:
         oid = core.number(data.get("id"),"工单",minimum=1)
@@ -70,7 +71,7 @@ def mutate(db,user,action,data):
             previous = existing["appointment"] if existing else None
             expected = data.get("previous_appointment")
             result = db.execute("""UPDATE external_maintenance SET status='booked',appointment=?,booked_by=?,booked=?
-                WHERE id=? AND status IN ('planned','booked') AND appointment IS ?""",
+                WHERE id=? AND status IN ('planned','booked') AND visitor_recorder IS NULL AND appointment IS ?""",
                 (appointment,name,now,oid,expected))
             detail.update(appointment=appointment,previous_appointment=previous)
         elif action == "external_visit":

@@ -19,6 +19,73 @@ function repairForm(title,fields,action,button,id) {
  modal.querySelector('[type=submit]').textContent=button;
 }
 
+function reviewStatus(record,stages,lang='zh') {
+ const redo=record.history?.at(-1)?.kind==='reject';
+ return reportChoice(redo?'待返工 / Rework required':stages[record.status],lang);
+}
+function mayReview(record,worker,allowed) {
+ return allowed && record.status==='review' && worker!==state.user.id &&
+  (!record.review_owner || record.review_owner===state.user.id);
+}
+function serviceHistory(record,lang='zh') {
+ if(!record.history?.length) return '';
+ const text=label=>reportChoice(label,lang);
+ const labels={submit:'提交验收 / Submitted',reject:'退回返工 / Returned for rework',pass:'验收通过 / Accepted'};
+ return '<section class="service-history full"><h3>'+text('执行与验收记录 / Work and inspection history')+'</h3>'+
+  record.history.map(h=>`<div class="service-event-${esc(h.kind)}"><strong>${text(labels[h.kind])}</strong> · ${esc(h.actor_name)} · ${esc(businessTime(h.at))}
+   ${h.note?`<p>${esc(h.note)}</p>`:''}${h.delay_reason?`<p>${text('延迟原因 / Delay reason')} · ${esc(h.delay_reason)}</p>`:''}
+   ${h.photo_id?`<a href="/api/service-photo?id=${h.photo_id}" target="_blank" rel="noopener"><img src="/api/service-photo?id=${h.photo_id}" alt="${text('照片凭证 / Photo evidence')}"></a>`:''}</div>`).join('')+'</section>';
+}
+async function prepareServicePhoto(values) {
+ const file=values.photo;
+ delete values.photo;
+ if(!file?.size) return values;
+ if(!['image/jpeg','image/png'].includes(file.type)) throw Error('请选择 JPG 或 PNG 照片');
+ const bitmap=await createImageBitmap(file);
+ try {
+  const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
+  const canvas=document.createElement('canvas');
+  canvas.width=Math.max(1,Math.round(bitmap.width*scale));
+  canvas.height=Math.max(1,Math.round(bitmap.height*scale));
+  const ctx=canvas.getContext('2d');
+  ctx.fillStyle='#fff';ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
+  values.photo=canvas.toDataURL('image/jpeg',0.82).split(',')[1];
+  return values;
+ } finally {bitmap.close();}
+}
+function serviceForm(record,title,fields,action,button) {
+ const upload='<label class="full">照片凭证（选填）<input type="file" name="photo" accept="image/jpeg,image/png"></label>';
+ formModal(title,fields+upload,action,{id:record.id,revision:record.history?.at(-1)?.id || 0},prepareServicePhoto);
+ modal.querySelector('[type=submit]').textContent=button;
+}
+function rejectButton(allowed) {
+ return allowed?'<button id="service-reject" class="danger">退回返工</button>':'';
+}
+function bindReject(record,action) {
+ modal.querySelector('#service-reject')?.addEventListener('click',()=>{
+  modal.close();
+  serviceForm(record,'退回原执行人',repairText('退回原因','reason'),action,'确认退回');
+ });
+}
+async function showRates(year) {
+ showModal('人员验收统计',`<label>验收年度<input id="rates-year" type="number" autocomplete="off" min="2000" max="2199" value="${year}"></label><div id="rates-body"></div>`);
+ const input=modal.querySelector('#rates-year'),body=modal.querySelector('#rates-body');
+ async function load(){
+  const selected=input.value;
+  if(!selected || !input.checkValidity()){body.textContent='请输入有效年度';return;}
+  try {
+   const rows=await api('service-rates?year='+selected);
+   if(input.value!==selected) return;
+   const flowNames={repair:'维修工单',pm:'预防性维护',external:'第三方维护'};
+   body.innerHTML='<p>按验收年度和业务分别统计。每次通过或退回计一次，第三方维护归入到场登记人。统计从启用逐次记录起算。</p>'+
+    (rows.length?'<div class="table-wrap"><table><thead><tr><th>人员</th><th>业务</th><th>通过</th><th>退回</th><th>通过率</th><th>不通过率</th></tr></thead><tbody>'+
+     rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${flowNames[r.flow]}</td><td>${r.total-r.rejected}</td><td>${r.rejected}</td><td>${((r.total-r.rejected)*100/r.total).toFixed(1)}%</td><td>${(r.rejected*100/r.total).toFixed(1)}%</td></tr>`).join('')+'</tbody></table></div>':'<p>该年度暂无验收记录</p>');
+  } catch(error){body.textContent=error.message;}
+ }
+ input.onchange=load;await load();
+}
+
 function reportChoice(label,lang='zh') {
  const [zh,en]=label.split(/\s*\/\s*/);
  return lang==='en' ? en : zh;
@@ -39,7 +106,7 @@ function workOrderDocument(rows,lang,title,sections) {
    const cells=fields.map(([label,value,wide])=>`<div class="${wide?'paper-wide':''}"><dt>${esc(reportChoice(label,lang))}</dt><dd>${esc(value || '—')}</dd></div>`).join('');
    return `<section class="paper-section"><h3>${esc(reportChoice(heading,lang))}</h3><dl>${cells}</dl></section>`;
   }).join('');
-  return `<article class="report-paper">${reportHeader(title,'#'+row.id)}${body}</article>`;
+  return `<article class="report-paper">${reportHeader(title,'#'+row.id)}${body}${serviceHistory(row,lang)}</article>`;
  }).join('');
 }
 
@@ -80,22 +147,30 @@ function equipmentExport(title,rows,renderDocument,year='') {
  });
  preview.lang=language.value;
  language.onchange=()=>{preview.lang=language.value;};
- modal.querySelector('#export-print').onclick=()=>window.print();
+ const printButton=modal.querySelector('#export-print');
+ printButton.onclick=async ()=>{
+  printButton.disabled=true;
+  try {
+   await Promise.all([...preview.querySelectorAll('img')].map(img=>img.decode()));
+   if(preview.isConnected && modal.open) window.print();
+  } catch {notify('文档图片未加载完成，请重新打开导出文档后重试');}
+  finally {printButton.disabled=false;}
+ };
 }
 
 function equipmentPage(title,action,id) {
  content(`<div class="equipment-page"><header class="equipment-heading"><h1>维护和维修</h1>${action}</header>${equipmentTabs()}<section class="equipment-card" aria-label="${title}" id="${id}" aria-live="polite">正在读取记录…</section></div>`);
  bindEquipmentTabs();
 }
-function equipmentRecord(name,description,metadata,status,action) {
- return `<article class="equipment-record"><div><header><h3>${esc(name)}</h3><span class="badge">${esc(status)}</span></header>
-  ${description?`<p>${esc(description)}</p>`:''}<small>${metadata.filter(Boolean).map(esc).join(' · ')}</small></div>${action}</article>`;
+function equipmentRecord(name,description,metadata,status,action,tone='') {
+ return `<article class="equipment-record"><div><header><h3>${esc(name)}</h3><span class="badge ${tone}">${esc(status)}</span></header>
+  ${description?`<p>${esc(description)}</p>`:''}<small class="record-meta">${metadata.filter(Boolean).map(v=>`<span>${esc(v)}</span>`).join('')}</small></div>${action}</article>`;
 }
 function equipmentToolbar(title,filters,tools='') {
  return `<header class="equipment-toolbar"><div class="equipment-list-controls"><h2>${title}</h2><div class="equipment-filters">${filters}</div></div><div class="equipment-tools">${tools}</div></header>`;
 }
 function yearTools(id,years,selected,button) {
- return `<label>年度<select id="${id}">${years.map(y=>`<option ${y===selected?'selected':''}>${y}</option>`).join('')}</select></label>${button}`;
+ return `<div class="year-export"><label>年度<select id="${id}">${years.map(y=>`<option ${y===selected?'selected':''}>${y}</option>`).join('')}</select></label>${button}</div>`;
 }
 
 let equipmentSection = 'repairs';
@@ -104,7 +179,7 @@ function equipmentTabs() {
  if (!(flags.repair || flags.verify)) return '';
  const counts = {maintenance:state.user.pm_pending,external:state.user.external_pending};
  return '<div class="equipment-tabs" aria-label="业务类型">'+
-  [['repairs','维修工单'],['maintenance','预防性维护'],['external','第三方维护']].map(([key,label])=>
+  [['repairs','维修工单'],['maintenance','预防性维护'],['external','第三方维护'],...(state.user.role==='manager'?[['registry','设备管理']]:[])].map(([key,label])=>
    `<button data-equipment-section="${key}" aria-pressed="${equipmentSection===key}">${label}${counts[key] ? ' · '+counts[key] : ''}</button>`).join('')+'</div>';
 }
 function bindEquipmentTabs() {
@@ -113,6 +188,7 @@ function bindEquipmentTabs() {
  });
 }
 async function repairsPage() {
+ if(equipmentSection==='registry' && state.user.role==='manager') return equipmentRegistryPage();
  if (equipmentSection==='external' && (state.user.repair_permissions.repair || state.user.repair_permissions.verify)) return externalMaintenancePage();
  if (equipmentSection==='maintenance' && (state.user.repair_permissions.repair || state.user.repair_permissions.verify)) return maintenancePage();
  equipmentSection='repairs';
@@ -120,10 +196,10 @@ async function repairsPage() {
  const create = rights.create ? '<button class="primary" id="new-repair">＋ 报修</button>' : '';
  equipmentPage('维修工单',create,'repair-list');
  const list = document.querySelector('#repair-list');
- document.querySelector('#new-repair')?.addEventListener('click', () => repairForm('报修',
-  field('设备名称','equipment','','text','maxlength="120"') +
+ document.querySelector('#new-repair')?.addEventListener('click', event => chooseEquipment(event.currentTarget, rows=>repairForm('报修',
+  equipmentSelect(rows) +
   field('地点','location','','text','maxlength="200"') +
-  repairText('问题描述','issue'),'repair_create','提交工单'));
+  repairText('问题描述','issue'),'repair_create','提交工单')));
  try {
   const {orders,permissions} = await api('repairs');
   if (!list.isConnected) return;
@@ -136,13 +212,14 @@ async function repairsPage() {
    const rows = orders.filter(r => (r.status==='closed')===closed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([value,label]) =>
     `<button data-closed="${value}" aria-pressed="${closed===value}">${label} · ${orders.filter(r=>(r.status==='closed')===value).length}</button>`).join('');
-   list.innerHTML=equipmentToolbar('工单列表',filters,yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
-    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by],reportChoice(repairStages[r.status]),`<button data-repair="${r.id}">查看</button>`)).join('') || '<p class="empty">暂无工单</p>');
+   list.innerHTML=equipmentToolbar('工单列表',filters,(state.user.role==='manager'?'<button id="service-rates">人员验收统计</button>':'')+yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
+    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`)).join('') || '<p class="empty">暂无工单</p>');
    enhanceLotPickers(list);
   }
   draw();
   list.onchange=e=>{if(e.target.id==='repair-year') selectedYear=e.target.value;};
   list.onclick = e => {
+   if(e.target.closest('#service-rates')) return showRates(selectedYear);
    if(e.target.closest('#repair-print-year')) return equipmentExport('年度维修记录 / Annual repair work orders',orders.filter(r=>yearOf(r)===selectedYear),repairDocument,selectedYear);
    const tab = e.target.closest('[data-closed]');
    if (tab) { closed=tab.dataset.closed==='true'; draw(); return; }
@@ -163,7 +240,7 @@ function repairSections(r,lang) {
    ['维修内容 / Work performed',r.work,true],['原因分析 / Cause',r.cause,true],
    ['预防措施 / Preventive measures',r.prevention,true]]],
   ['验收记录 / Verification',[
-   ['状态 / Status',reportChoice(repairStages[r.status],lang)],
+   ['状态 / Status',reviewStatus(r,repairStages,lang)],
    ['检查人 / Verified by',r.verified_by],['验收日期 / Verified on',r.verified && businessTime(r.verified)]]]
  ];
 }
@@ -174,17 +251,19 @@ function repairFacts(r) {
  return equipmentFacts(repairSections(r,'zh').flatMap(([,fields])=>fields),'zh');
 }
 function repairDetail(r,rights) {
- const title='维修工单', details=repairFacts(r);
- const submit = rights.repair && r.status==='open', verify = rights.verify && r.status==='review' && r.worker!==state.user.id;
+ const title='维修工单', details=repairFacts(r)+serviceHistory(r);
+ const workLabel=r.review_owner?'登记返工':'登记维修';
+ const submit = rights.repair && r.status==='open' && (!r.worker || r.worker===state.user.id), verify = mayReview(r,r.worker,rights.verify);
  showModal(title,details+'<div class="form-actions"><button id="print-repair">导出文档</button>'+
-  (submit || verify ? `<button class="primary" id="advance-repair">${submit?'登记维修':'验收'}</button>` : '')+'</div>');
+  rejectButton(verify)+(submit || verify ? `<button class="primary" id="advance-repair">${submit?workLabel:'验收'}</button>` : '')+'</div>');
  modal.querySelector('#print-repair').onclick=()=>equipmentExport('维修工单 / Repair work order',[r],repairDocument);
+ bindReject(r,'repair_reject');
  modal.querySelector('#advance-repair')?.addEventListener('click',()=>{
   modal.close();
-  if (submit) repairForm('登记维修',details+repairText('维修内容','work')+
+  if (submit) serviceForm(r,workLabel,details+repairText('维修内容','work')+
    repairText('原因分析','cause')+repairText('预防措施','prevention'),
-   'repair_submit','提交验收',r.id);
-  else repairForm('验收工单',details,'repair_verify','验收通过并关闭',r.id);
+   'repair_submit','提交验收');
+  else serviceForm(r,'验收工单',details,'repair_verify','验收通过并关闭');
  });
 }
 
@@ -196,6 +275,10 @@ async function refreshRepairReminder() {
  if (!session || document.hidden || checkingRepairTasks || !(rights?.repair || rights?.verify)) return;
  checkingRepairTasks = true;
  try {
+  if(page==='repairs' && !modal.open && state.business_date!==localDate()){
+   await refresh();
+   return;
+  }
   const {count,pm_count,external_count} = await api('repair-pending');
   if (state?.csrf !== session || (state.user.repair_pending === count && state.user.pm_pending === pm_count && state.user.external_pending === external_count)) return;
   state.user.repair_pending = count;

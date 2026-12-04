@@ -74,6 +74,8 @@ def initialize(path):
         purchasing.initialize(db)
         from . import repairs
         repairs.initialize(db)
+        from . import service_history
+        service_history.initialize(db)
         from . import maintenance
         maintenance.initialize(db)
         from . import external_maintenance
@@ -769,6 +771,9 @@ def save_workflow(db, user, data):
 
 
 def mutate(db, user, action, data):
+    from . import service_history
+    if action in service_history.ACTIONS:
+        return service_history.transition(db,user,action,data)
     if action.startswith("external_"):
         from . import external_maintenance
         return external_maintenance.mutate(db,user,action,data)

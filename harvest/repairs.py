@@ -1,5 +1,6 @@
 """Repair work orders and their two-stage sign-off."""
 import datetime as dt
+from . import service_history
 from . import core
 
 ACCESS = {"create": "repair_create_access", "repair": "repair_work_access", "verify": "repair_verify_access"}
@@ -17,6 +18,8 @@ def initialize(db):
         worker INTEGER REFERENCES users(id), repaired_by TEXT, repaired TEXT,
         work TEXT, cause TEXT, prevention TEXT,
         verifier INTEGER REFERENCES users(id), verified_by TEXT, verified TEXT)""")
+    if "equipment_id" not in {r["name"] for r in db.execute("PRAGMA table_info(repairs)")}:
+        db.execute("ALTER TABLE repairs ADD COLUMN equipment_id INTEGER REFERENCES pm_equipment(id)")
     db.execute("CREATE INDEX IF NOT EXISTS repairs_status ON repairs(status)")
 
 
@@ -28,9 +31,8 @@ def permissions(db, user):
     return {key: bool(user["role"] == "employee" and flags and flags[column]) for key, column in ACCESS.items()}
 
 
-def pending_count(db, user, rights):
-    return db.execute("""SELECT count(*) FROM repairs WHERE (status='open' AND ?)
-        OR (status='review' AND ? AND worker<>?)""", (rights["repair"], rights["verify"], user["id"])).fetchone()[0]
+def pending_count(db,user,flags):
+    return service_history.pending(db,"repair",user,flags)
 
 
 def listing(db, user):
@@ -42,7 +44,7 @@ def listing(db, user):
     if not (rights["repair"] or rights["verify"]):
         sql += " WHERE creator=?"
         args = (user["id"],)
-    return {"permissions": rights, "orders": [dict(r) for r in db.execute(sql + " ORDER BY id DESC", args)]}
+    return {"permissions": rights, "orders": service_history.attach(db,"repair",[dict(r) for r in db.execute(sql + " ORDER BY id DESC", args)])}
 
 
 def mutate(db, user, action, data):
@@ -52,11 +54,12 @@ def mutate(db, user, action, data):
     now = dt.datetime.now(dt.timezone.utc).isoformat()
     actor, name = user["id"], user["name"]
     if action == "repair_create":
-        equipment = core.text(data.get("equipment"), "设备名称", 120)
+        from .maintenance import select_equipment
+        equipment_id,equipment = select_equipment(db,data)
         location = core.text(data.get("location"), "地点", 200)
         issue = core.text(data.get("issue"), "问题描述", 1500)
-        order_id = db.execute("""INSERT INTO repairs(equipment,location,issue,creator,created_by,created,status)
-            VALUES(?,?,?,?,?,?,'open')""", (equipment, location, issue, actor, name, now)).lastrowid
+        order_id = db.execute("""INSERT INTO repairs(equipment_id,equipment,location,issue,creator,created_by,created,status)
+            VALUES(?,?,?,?,?,?,?,'open')""", (equipment_id, equipment, location, issue, actor, name, now)).lastrowid
     else:
         order_id = core.number(data.get("id"), "维修工单", minimum=1)
         if action == "repair_submit":

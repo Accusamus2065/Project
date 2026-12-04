@@ -12,21 +12,21 @@ function auditView(record, context) {
     let title = action, subject = '', rows = [], note = '';
     const add = (label, before, after) => { if (before !== after) rows.push([label, before, after]) };
     if (action.startsWith('external_')) {
-        title = {external_create:'创建第三方维护任务',external_book:'登记第三方预约',external_visit:'登记第三方到场完成',external_verify:'确认收报告并验收'}[action] || '第三方维护';
+        title = {external_create:'创建第三方维护任务',external_book:'登记第三方预约',external_visit:'登记第三方到场完成',external_reject:'退回第三方维护记录',external_verify:'确认收报告并验收'}[action] || '第三方维护';
         subject = '第三方维护 #' + d.id;
         if (d.appointment) rows.push(['预约时间',d.previous_appointment || '未预约',d.appointment]);
         else if (d.equipment) rows.push(['设备 / 提醒日期',d.equipment,d.remind_on]);
         else rows.push(['操作','—',title]);
     } else if (action.startsWith('pm_')) {
-        const labels = {pm_equipment:'保存设备档案',pm_retire:'停用设备',pm_plan:'保存维护计划',pm_complete:'提交维护记录',pm_verify:'验收维护任务'};
+        const labels = {pm_equipment:'保存设备档案',pm_restore:'重新启用设备',pm_reject:'退回维护任务',pm_retire:'停用设备',pm_plan:'保存维护计划',pm_complete:'提交维护记录',pm_verify:'验收维护任务'};
         title = labels[action] || '维护操作';
         subject = title + ' #' + d.id;
         rows.push(['操作','—',title]);
-    } else if (['repair_create','repair_submit','repair_verify'].includes(action)) {
-        title = {repair_create:'创建维修工单',repair_submit:'提交维修记录',repair_verify:'验收维修工单'}[action];
-        subject = '维修工单 #' + d.order_id;
-        rows.push(['工单状态', {repair_create:'未创建',repair_submit:'待维修',repair_verify:'待验收'}[action],
-            {repair_create:'待维修',repair_submit:'待验收',repair_verify:'已关闭'}[action]]);
+    } else if (['repair_create','repair_submit','repair_verify','repair_reject'].includes(action)) {
+        title = {repair_create:'创建维修工单',repair_submit:'提交维修记录',repair_verify:'验收维修工单',repair_reject:'退回维修工单'}[action];
+        subject = '维修工单 #' + (d.order_id ?? d.id);
+        rows.push(['工单状态', {repair_create:'未创建',repair_submit:'待维修',repair_verify:'待验收',repair_reject:'待验收'}[action],
+            {repair_create:'待维修',repair_submit:'待验收',repair_verify:'已关闭',repair_reject:'待返工'}[action]]);
     } else if(action === 'counting_setting'){title='半成品点货设置';subject=d.product;rows.push(['入库点货',d.before?'开启':'关闭',d.after?'开启':'关闭'],['生效日期','—',d.effective_date]);}
     else if (action === '提交日报' || action === '修改日报') {
         subject = `${d.user_name || userName(d.user_id)} · ${d.date || '日期未记录'}`;

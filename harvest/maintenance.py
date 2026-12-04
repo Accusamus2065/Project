@@ -2,6 +2,7 @@
 import calendar
 import datetime as dt
 
+from . import service_history
 from . import core, repairs
 
 
@@ -25,6 +26,28 @@ def initialize(db):
     db.execute("CREATE INDEX IF NOT EXISTS pm_task_status ON pm_tasks(status)")
 
 
+def equipment_catalog(db,user):
+    if not any(repairs.permissions(db,user).values()):
+        raise core.RuleError("没有设备查看权限")
+    scope = "" if user["role"]=="manager" else " WHERE retired=0"
+    return [dict(r) for r in db.execute("SELECT * FROM pm_equipment"+scope+" ORDER BY category,name,model,id")]
+
+
+def select_equipment(db,data):
+    if "equipment_id" in data:
+        key = core.number(data["equipment_id"],"设备",minimum=1)
+        row = db.execute("SELECT id,name FROM pm_equipment WHERE id=? AND retired=0",(key,)).fetchone()
+        if row:
+            return row
+    else:
+        # Older clients posted a name. Resolve it only when it identifies one active device.
+        name = core.text(data.get("equipment"),"设备名称",120)
+        matches = db.execute("SELECT id,name FROM pm_equipment WHERE name=? AND retired=0 LIMIT 2",(name,)).fetchall()
+        if len(matches)==1:
+            return matches[0]
+    raise core.RuleError("请从设备档案中选择一台在用设备")
+
+
 def rights_for(user, flags):
     return {"manage": user["role"] == "manager", "work": flags["repair"], "verify": flags["verify"]}
 
@@ -40,8 +63,12 @@ _DUE = """SELECT p.*,e.name,e.category,e.model,e.description FROM pm_plans p
     JOIN pm_equipment e ON e.id=p.equipment_id WHERE e.retired=0 AND p.next_due<=?"""
 
 
+def week_end(day):
+    return day + dt.timedelta(days=6-day.weekday())
+
+
 def synchronize(db):
-    today = core.business_today()
+    today = week_end(core.business_today())
     args = (today.isoformat(),)
     if not db.execute(_DUE + " LIMIT 1",args).fetchone():
         return
@@ -58,9 +85,20 @@ def synchronize(db):
         db.execute("UPDATE pm_plans SET next_due=? WHERE id=?", (due.isoformat(),plan["id"]))
 
 
+def forecast(db,start,end):
+    result = []
+    for plan in db.execute(_DUE,(end.isoformat(),)):
+        due = dt.date.fromisoformat(plan["next_due"])
+        while due <= end:
+            if due >= start:
+                result.append({"due":due.isoformat(),"equipment":plan["name"],"category":plan["category"],
+                               "content":plan["content"],"plan_id":plan["id"]})
+            due = following(due,plan["unit"],plan["interval"],plan["anchor"])
+    return sorted(result,key=lambda r:(r["due"],r["equipment"],r["plan_id"]))
+
+
 def pending_count(db,user,flags):
-    return db.execute("""SELECT count(*) FROM pm_tasks WHERE (status='open' AND ?)
-        OR (status='review' AND ? AND worker<>?)""",(flags["repair"],flags["verify"],user["id"])).fetchone()[0]
+    return service_history.pending(db,"pm",user,flags)
 
 
 def listing(db,user):
@@ -73,7 +111,9 @@ def listing(db,user):
     return {"equipment":rows("SELECT * FROM pm_equipment ORDER BY retired,category,name,id"),
             "plans":rows("""SELECT p.*,a.plan_id IS NOT NULL AS needs_adjustment FROM pm_plans p
                 LEFT JOIN pm_adjustments a ON a.plan_id=p.id ORDER BY next_due,p.id"""),
-            "tasks":rows("SELECT * FROM pm_tasks ORDER BY due DESC,id DESC"),
+            "tasks":service_history.attach(db,"pm",rows("SELECT * FROM pm_tasks ORDER BY due DESC,id DESC")),
+            "week_end":week_end(core.business_today()).isoformat(),
+            "upcoming":forecast(db, week_end(core.business_today())+dt.timedelta(days=1),week_end(core.business_today())+dt.timedelta(days=7)) if core.business_today().weekday()>=4 else [],
             "today":core.business_today().isoformat(),"permissions":rights}
 
 
@@ -83,7 +123,7 @@ def optional(data,key,label,limit=1500):
 
 
 def mutate(db,user,action,data):
-    required = {"pm_equipment":"manage","pm_retire":"manage","pm_plan":"manage",
+    required = {"pm_equipment":"manage","pm_retire":"manage","pm_restore":"manage","pm_plan":"manage",
                 "pm_complete":"work","pm_verify":"verify"}.get(action)
     if not required or not rights_for(user,repairs.permissions(db,user))[required]:
         raise core.RuleError("没有此维护操作权限")
@@ -99,6 +139,16 @@ def mutate(db,user,action,data):
                 raise core.RuleError("设备已停用或不存在")
         else:
             key = db.execute("INSERT INTO pm_equipment(category,name,model,description) VALUES(?,?,?,?)",values).lastrowid
+    elif action == "pm_restore":
+        if not db.execute("UPDATE pm_equipment SET retired=0 WHERE id=? AND retired=1",(key,)).rowcount:
+            raise core.RuleError("请选择已停用设备")
+        today = core.business_today()
+        for plan in db.execute("SELECT * FROM pm_plans WHERE equipment_id=?",(key,)).fetchall():
+            due = dt.date.fromisoformat(plan["next_due"])
+            while due < today:
+                due = following(due,plan["unit"],plan["interval"],plan["anchor"])
+            db.execute("UPDATE pm_plans SET next_due=? WHERE id=?",(due.isoformat(),plan["id"]))
+        synchronize(db)
     elif action == "pm_retire":
         if not db.execute("UPDATE pm_equipment SET retired=1 WHERE id=? AND retired=0",(key,)).rowcount:
             raise core.RuleError("设备已停用或不存在")

@@ -24,6 +24,8 @@ class ExternalMaintenance(unittest.TestCase):
                 repair_work_access,repair_verify_access) VALUES(?,?,?,'unused',0,?,?)""",
                 (name, name, role, work, verify))
         self.db.commit()
+        for equipment in ("Boiler","Forklift","冷藏机组"):
+            self.act("manager","pm_equipment",name=equipment,category="设备")
         self.today = dt.date(2026, 10, 6)
         self.enterContext(patch.object(core, "business_today", side_effect=lambda: self.today))
 

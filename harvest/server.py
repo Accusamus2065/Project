@@ -15,7 +15,7 @@ from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
-from . import core, monthly, audit_log, purchasing, repairs, maintenance, external_maintenance
+from . import service_history, core, monthly, audit_log, purchasing, repairs, maintenance, external_maintenance
 
 WEB = Path(__file__).with_name("web")
 
@@ -129,8 +129,32 @@ class Handler(BaseHTTPRequestHandler):
             if not user:
                 return self.send(401, {"error": "请先登录"})
             try:
+                if parsed.path == "/api/service-photo":
+                    key = core.number(parse_qs(parsed.query).get("id",[None])[0],"照片",minimum=1)
+                    image,mime = service_history.photo(db,user,key)
+                    return self.send(200,image,mime)
+                if parsed.path == "/api/service-rates":
+                    year = core.number(parse_qs(parsed.query).get("year",[None])[0],"年度",minimum=2000,maximum=2199)
+                    return self.send(200,service_history.rates(db,user,year))
+                if parsed.path == "/api/maintenance-forecast":
+                    flags = repairs.permissions(db,user)
+                    if not (flags["verify"] or flags["repair"]):
+                        raise core.RuleError("没有维护权限")
+                    month = parse_qs(parsed.query).get("month",[""])[0]
+                    try:
+                        start = dt.date.fromisoformat(month+"-01")
+                        if start.strftime("%Y-%m")!=month or not 2000<=start.year<=2199:
+                            raise ValueError
+                    except ValueError:
+                        raise core.RuleError("请选择有效月份")
+                    end = start.replace(day=28)+dt.timedelta(days=4)
+                    end = end.replace(day=1)-dt.timedelta(days=1)
+                    maintenance.synchronize(db)
+                    return self.send(200,maintenance.forecast(db,start,end))
                 if parsed.path == "/api/external-maintenance":
                     return self.send(200, external_maintenance.listing(db,user))
+                if parsed.path == "/api/equipment":
+                    return self.send(200,maintenance.equipment_catalog(db,user))
                 if parsed.path == "/api/maintenance":
                     return self.send(200, maintenance.listing(db,user))
                 if parsed.path in ("/api/state","/api/repair-pending"):
@@ -303,6 +327,13 @@ class Handler(BaseHTTPRequestHandler):
                             self.headers.get("X-CSRF-Token",""),session["csrf"]):
                         return self.send(403, {"error":"无权上传采购凭证"})
                 limit = purchasing.CLOSE_BODY_LIMIT
+            transition = service_history.ACTIONS.get(self.path.removeprefix("/api/"))
+            if transition and length>limit:
+                with closing(core.connect(self.server.database)) as db:
+                    user, session = self.session(db)
+                    if not user or not secrets.compare_digest(self.headers.get("X-CSRF-Token",""),session["csrf"]) or not repairs.permissions(db,user)["repair" if transition[1]=="submit" else "verify"]:
+                        return self.send(403,{"error":"无权上传维护照片"})
+                limit = 4*((service_history.PHOTO_LIMIT+2)//3)+100000
             if not 0 < length <= limit:
                 return self.send(413, {"error": "请求大小无效"})
             data = json.loads(self.rfile.read(length))

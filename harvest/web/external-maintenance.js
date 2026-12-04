@@ -8,7 +8,7 @@ let externalClosed = false;
 
 function externalSections(order,lang) {
  return [['服务任务 / Service request',[
-  ['设备名称 / Equipment',order.equipment],['状态 / Status',reportChoice(externalStages[order.status],lang)],
+  ['设备名称 / Equipment',order.equipment],['状态 / Status',reviewStatus(order,externalStages,lang)],
   ['预约提醒日期 / Booking reminder',order.remind_on],['创建人 / Created by',order.created_by],
   ['创建时间 / Created on',businessTime(order.created)],
   ]],['预约与到场 / Appointment and visit',[
@@ -28,16 +28,18 @@ function externalFacts(order) {
 }
 
 function externalDetail(order,rights) {
- const facts=externalFacts(order);
- const book=rights.work && ['planned','booked'].includes(order.status);
- const visit=rights.work && order.status==='booked';
- const verify=rights.verify && order.status==='review' && order.visitor_recorder!==state.user.id;
+ const facts=externalFacts(order)+serviceHistory(order);
+ const visitLabel=order.review_owner?'登记返工':'登记到场完成';
+ const book=rights.work && !order.visitor_recorder && ['planned','booked'].includes(order.status);
+ const visit=rights.work && (!order.visitor_recorder || order.visitor_recorder===state.user.id) && order.status==='booked';
+ const verify=mayReview(order,order.visitor_recorder,rights.verify);
  showModal('第三方维护记录',facts+
   '<div class="form-actions pm-actions"><button id="print-repair">导出文档</button>'+
   (book?`<button id="external-book" class="${visit?'':'primary'}">${visit?'更改预约':'登记预约'}</button>`:'')+
-  (visit?'<button class="primary" id="external-visit">登记到场完成</button>':'')+
-  (verify?'<button class="primary" id="external-verify">验收</button>':'')+'</div>');
+  (visit?`<button class="primary" id="external-visit">${visitLabel}</button>`:'')+
+  rejectButton(verify)+(verify?'<button class="primary" id="external-verify">验收</button>':'')+'</div>');
  modal.querySelector('#print-repair').onclick=()=>equipmentExport('第三方维护记录 / External service record',[order],externalDocument);
+ bindReject(order,'external_reject');
  modal.querySelector('#external-book')?.addEventListener('click',()=>{
   modal.close();
   formModal('登记预约',field('预约时间（多伦多）','appointment',order.appointment || '','datetime-local'),
@@ -46,14 +48,14 @@ function externalDetail(order,rights) {
  });
  modal.querySelector('#external-visit')?.addEventListener('click',()=>{
   modal.close();
-  repairForm('登记到场完成',facts+'<p class="full">确认第三方已到场并完成检查？</p>',
-   'external_visit','确认完成',order.id);
+  serviceForm(order,visitLabel,facts+pmArea('完成说明','note','',!!order.review_owner)+'<p class="full">确认第三方已到场并完成检查？</p>',
+   'external_visit','确认完成');
  });
  modal.querySelector('#external-verify')?.addEventListener('click',()=>{
   modal.close();
-  repairForm('收报告并验收',facts+
+  serviceForm(order,'收报告并验收',facts+
    '<label class="external-confirm full"><input type="checkbox" name="report_received" value="yes" required><span>我已收到第三方检查报告</span></label>',
-   'external_verify','验收并关闭',order.id);
+   'external_verify','验收并关闭');
  });
 }
 
@@ -61,10 +63,10 @@ async function externalMaintenancePage() {
  const canWork=state.user.repair_permissions.repair;
  equipmentPage('第三方维护',canWork?'<button id="external-new" class="primary">＋ 新建任务</button>':'','external-list');
  const panel=document.querySelector('#external-list');
- document.querySelector('#external-new')?.addEventListener('click',()=>{
-  repairForm('第三方维护',field('设备名称','equipment','','text','maxlength="120"')+
+ document.querySelector('#external-new')?.addEventListener('click',event=>chooseEquipment(event.currentTarget,rows=>{
+  repairForm('第三方维护',equipmentSelect(rows)+
    field('预约提醒日期','remind_on',state.business_date,'date'),'external_create','创建任务');
- });
+ }));
  try {
   const {orders,permissions,today}=await api('external-maintenance');
   if (!panel.isConnected) return;
@@ -75,7 +77,7 @@ async function externalMaintenancePage() {
    const rows=orders.filter(o=>(o.status==='closed')===externalClosed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([closed,label])=>`<button data-external-filter="${closed}" aria-pressed="${closed===externalClosed}">${label} · ${orders.filter(o=>(o.status==='closed')===closed).length}</button>`).join('');
    panel.innerHTML=equipmentToolbar('服务任务',filters,yearTools('external-year',years,selectedYear,'<button id="external-print-year">导出年度记录</button>'))+
-    (rows.map(o=>equipmentRecord(o.equipment,o.appointment?'预约 · '+o.appointment.replace('T',' '):'',['预约提醒 '+o.remind_on],o.status==='planned' && o.remind_on<today?'预约逾期':reportChoice(externalStages[o.status]),`<button data-external-order="${o.id}">查看</button>`)).join('') || '<p class="empty">暂无任务</p>');
+    (rows.map(o=>equipmentRecord(o.equipment,o.appointment?'预约 · '+o.appointment.replace('T',' '):'',['预约提醒 '+o.remind_on],o.status==='planned' && o.remind_on<today?'预约逾期':reviewStatus(o,externalStages),`<button data-external-order="${o.id}">查看</button>`)).join('') || '<p class="empty">暂无任务</p>');
    enhanceLotPickers(panel);
   }
   panel.onclick=e=>{

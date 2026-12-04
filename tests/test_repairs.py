@@ -24,6 +24,7 @@ class RepairWorkflow(unittest.TestCase):
         self.grant("requester", repair_create_access=1)
         self.grant("technician", repair_work_access=1, repair_verify_access=1)
         self.grant("inspector", repair_verify_access=1)
+        self.act("manager","pm_equipment",name="水龙头",category="水务")
         self.issue = dict(equipment="水龙头", location="三号蘑菇房门口", issue="接口漏水")
         self.repair = dict(work="更换水龙头", cause="密封圈老化", prevention="定期检查")
 

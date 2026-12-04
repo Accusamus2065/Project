@@ -52,7 +52,7 @@ class PreventiveMaintenance(unittest.TestCase):
         rows = self.view()["tasks"]
         self.assertEqual(sorted(t["due"] for t in rows), ["2026-01-15", "2026-01-29"])
         self.assertEqual(self.view()["tasks"], rows)
-        self.act("mechanic", "pm_complete", id=initial["id"], note="更换滤网")
+        self.act("mechanic", "pm_complete", id=initial["id"], note="更换滤网", delay_reason="等待配件")
         self.act("inspector", "pm_verify", id=initial["id"], frequency="adjust", note="更新频率")
         history = next(t for t in self.view()["tasks"] if t["id"] == initial["id"])
         self.assertEqual(history["status"], "closed")
@@ -100,13 +100,13 @@ class PreventiveMaintenance(unittest.TestCase):
 
     def test_first_visit_after_deadline_preserves_unseen_occurrences(self):
         plan = self.plan("2026-01-16", "days", 2)
-        self.assertEqual(self.view()["tasks"], [])
+        self.assertEqual({t["due"] for t in self.view()["tasks"]}, {"2026-01-16", "2026-01-18"})
         self.day = dt.date(2026, 1, 19)
         # A manager's first action after the weekend can be a schedule change.
         self.plan("2026-01-30", "weeks", 1, id=plan, content="新维护步骤")
         tasks = self.view()["tasks"]
         self.assertEqual({(t["due"], t["content"]) for t in tasks},
-                         {("2026-01-16", "清洁过滤器"), ("2026-01-18", "清洁过滤器")})
+                         {(f"2026-01-{day}", "清洁过滤器") for day in (16, 18, 20, 22, 24)})
         self.assertEqual(next(p for p in self.view()["plans"] if p["id"] == plan)["next_due"], "2026-01-30")
         for values in ({"next_due": "2026-02-30"}, {"interval": 0}, {"unit": "whenever"}):
             with self.subTest(values=values), self.assertRaises(core.RuleError):
