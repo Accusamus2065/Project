@@ -68,20 +68,56 @@ function bindReject(record,action) {
   serviceForm(record,'退回原执行人',repairText('退回原因','reason'),action,'确认退回');
  });
 }
+function inspectionPercent(count, total) {
+ return total ? (100 * count / total).toFixed(1) + '%' : '—';
+}
+
+function inspectionSection(rows, external) {
+ if (!rows.length) return '';
+ const people = new Map();
+ for (const row of rows) {
+  let person = people.get(row.id);
+  if (!person) {
+   person = {name:row.name, completed:0, first_passed:0, reworked:0};
+   people.set(row.id, person);
+  }
+  person.completed += row.completed;
+  person.first_passed += row.first_passed;
+  person.reworked += row.reworked;
+ }
+ const personLabel = external ? '到场登记人' : '执行人';
+ const title = external ? '第三方维护' : '维修工单与预防性维护';
+ const flowNames = {repair:'维修工单', pm:'预防性维护', external:'第三方维护'};
+ const summary = Array.from(people.values(), p => `<tr><th scope="row">${esc(p.name)}</th>
+  <td>${p.completed}</td><td><strong>${inspectionPercent(p.first_passed,p.completed)}</strong></td><td>${p.reworked}</td></tr>`).join('');
+ const detail = rows.map(r => `<tr><th scope="row">${esc(r.name)}</th>${external ? '' : `<td>${flowNames[r.flow]}</td>`}
+  <td>${r.total-r.rejected}</td><td>${r.rejected}</td><td>${inspectionPercent(r.total-r.rejected,r.total)}</td>
+  <td>${inspectionPercent(r.rejected,r.total)}</td></tr>`).join('');
+ return `<section class="inspection-section"><h3>${title}</h3>
+  ${external ? '<p>按到场登记人归集，现场工作可能由供应商完成。</p>' : ''}
+  <div class="table-wrap"><table aria-label="${title}按工单统计"><thead><tr><th>${personLabel}</th><th>完成单数</th>
+   <th>首次通过率</th><th>返工单数</th></tr></thead><tbody>${summary}</tbody></table></div>
+  <details><summary>逐次验收明细</summary><p>按验收发生年度计算，每次通过或退回均计一次，包含尚未结单的退回。</p>
+   <div class="table-wrap"><table aria-label="${title}逐次验收明细"><thead><tr><th>${personLabel}</th>${external ? '' : '<th>业务</th>'}
+   <th>通过次数</th><th>退回次数</th><th>逐次通过率</th><th>逐次不通过率</th></tr></thead><tbody>${detail}</tbody></table></div>
+  </details></section>`;
+}
+
 async function showRates(year) {
- showModal('人员验收统计',`<label>验收年度<input id="rates-year" type="number" autocomplete="off" min="2000" max="2199" value="${year}"></label><div id="rates-body"></div>`);
+ showModal('人员验收统计',`<label>验收年度<input id="rates-year" type="number" autocomplete="off" min="2000" max="2199" value="${year}"></label><div id="rates-body" aria-live="polite"></div>`);
  const input=modal.querySelector('#rates-year'),body=modal.querySelector('#rates-body');
  async function load(){
   const selected=input.value;
   if(!selected || !input.checkValidity()){body.textContent='请输入有效年度';return;}
+  body.textContent='正在读取统计…';
   try {
    const rows=await api('service-rates?year='+selected);
    if(input.value!==selected) return;
-   const flowNames={repair:'维修工单',pm:'预防性维护',external:'第三方维护'};
-   body.innerHTML='<p>按验收年度和业务分别统计。每次通过或退回计一次，第三方维护归入到场登记人。统计从启用逐次记录起算。</p>'+
-    (rows.length?'<div class="table-wrap"><table><thead><tr><th>人员</th><th>业务</th><th>通过</th><th>退回</th><th>通过率</th><th>不通过率</th></tr></thead><tbody>'+
-     rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${flowNames[r.flow]}</td><td>${r.total-r.rejected}</td><td>${r.rejected}</td><td>${((r.total-r.rejected)*100/r.total).toFixed(1)}%</td><td>${(r.rejected*100/r.total).toFixed(1)}%</td></tr>`).join('')+'</tbody></table></div>':'<p>该年度暂无验收记录</p>');
-  } catch(error){body.textContent=error.message;}
+   body.innerHTML=rows.length ? '<p>按多伦多时间的结单年度统计。首次通过率 = 首次验收即通过的单数 ÷ 完成单数。同一张单多次返工只计一单。统计始于逐次记录启用时。</p>'
+    +inspectionSection(rows.filter(r=>r.flow!=='external'),false)
+    +inspectionSection(rows.filter(r=>r.flow==='external'),true)
+    : '<p>该年度暂无验收记录</p>';
+  } catch(error){if(input.value===selected) body.textContent=error.message;}
  }
  input.onchange=load;await load();
 }

@@ -150,10 +150,29 @@ def photo(db,user,event_id):
     raise core.RuleError("照片不可用")
 
 
-def rates(db,user,year):
-    if user["role"]!="manager":
+def rates(db, user, year):
+    if user["role"] != "manager":
         raise core.RuleError("仅主管可查看验收统计")
-    start,end = [dt.datetime(y,1,1,tzinfo=ZoneInfo("America/Toronto")).astimezone(dt.timezone.utc).isoformat() for y in (year,year+1)]
-    return [dict(r) for r in db.execute("""SELECT u.id,u.name,e.flow,count(*) AS total,
-        sum(e.kind='reject') AS rejected FROM service_events e JOIN users u ON u.id=e.worker
-        WHERE e.kind IN ('pass','reject') AND e.at>=? AND e.at<? GROUP BY u.id,e.flow ORDER BY u.name,u.id,e.flow""",(start,end))]
+    toronto = ZoneInfo("America/Toronto")
+    start, end = (dt.datetime(y, 1, 1, tzinfo=toronto).astimezone(dt.timezone.utc).isoformat()
+                  for y in (year, year + 1))
+    # A pass closes the record. Look back across years for returns on that same record.
+    rows = db.execute("""
+        WITH decisions AS (
+            SELECT e.worker, e.flow, e.kind,
+                   e.kind='pass' AND EXISTS (
+                       SELECT 1 FROM service_events prior
+                       WHERE prior.flow=e.flow AND prior.record_id=e.record_id
+                         AND prior.kind='reject' AND prior.id<e.id
+                   ) AS completed_after_rework
+            FROM service_events e
+            WHERE e.kind IN ('pass','reject') AND e.at>=? AND e.at<?
+        )
+        SELECT u.id, u.name, d.flow, count(*) AS total, sum(d.kind='reject') AS rejected,
+               sum(d.kind='pass') AS completed,
+               sum(d.kind='pass') - sum(d.completed_after_rework) AS first_passed,
+               sum(d.completed_after_rework) AS reworked
+        FROM decisions d JOIN users u ON u.id=d.worker
+        GROUP BY u.id, d.flow ORDER BY u.name, u.id, d.flow
+    """, (start, end))
+    return [dict(row) for row in rows]

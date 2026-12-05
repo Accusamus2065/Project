@@ -100,6 +100,48 @@ class MaintenanceCycles(unittest.TestCase):
                 with self.assertRaises(core.RuleError):
                     self.act("inspector", verify, id=oid, **approval)
 
+    def test_first_pass_and_per_inspection_use_different_denominators(self):
+        equipment = self.act("manager", "pm_equipment", name="Pump", category="Air")["id"]
+        for index in range(10):
+            oid = self.act("manager", "repair_create", equipment_id=equipment, location="Shop",
+                           issue="Leak")["id"]
+            work = dict(id=oid, work="Seal joint", cause="Wear", prevention="Inspect seal")
+            self.act("worker", "repair_submit", **work)
+            if index >= 8:
+                self.act("inspector", "repair_reject", id=oid, reason="Adjust seal")
+                self.act("worker", "repair_submit", **work)
+            self.act("inspector", "repair_verify", id=oid)
+        year = dt.datetime.now(ZoneInfo("America/Toronto")).year
+        row, = service_history.rates(self.db, self.user("manager"), year)
+        self.assertEqual((row["completed"], row["first_passed"], row["reworked"]), (10, 8, 2))
+        self.assertEqual((row["total"], row["rejected"]), (12, 2))
+
+    def test_rate_cohorts_follow_local_year_and_keep_flow_ids_separate(self):
+        worker = self.user("worker")["id"]
+        inspector = self.user("inspector")["id"]
+        # Toronto's midnight on January 1 is 05:00 UTC.
+        before = "2027-01-01T04:59:59+00:00"
+        after = "2027-01-01T05:00:00+00:00"
+        for flow, rid, decision, timestamp in (
+            ("repair", 1, "reject", before), ("repair", 1, "reject", before),
+            ("repair", 1, "pass", after), ("pm", 1, "pass", after),
+            ("external", 1, "pass", after), ("pm", 2, "reject", after),
+        ):
+            self.db.execute(
+                """INSERT INTO service_events(flow,record_id,kind,actor,actor_name,at,worker,note)
+                   VALUES(?,?,?,?,?,?,?,?)""",
+                (flow, rid, decision, inspector, "inspector", timestamp, worker, ""),
+            )
+
+        def result(year):
+            return {r["flow"]: (r["completed"], r["first_passed"], r["reworked"], r["total"], r["rejected"])
+                    for r in service_history.rates(self.db, self.user("manager"), year)}
+
+        self.assertEqual(result(2026), {"repair": (0, 0, 0, 2, 2)})
+        self.assertEqual(result(2027), {"repair": (1, 0, 1, 1, 0), "pm": (1, 1, 0, 2, 1),
+                                        "external": (1, 1, 0, 1, 0)})
+        self.assertEqual(result(2028), {})
+
     def test_calendar_week_opens_on_monday_requires_reason_after_sunday(self):
         self.plan("2026-12-02")
         thursday = self.listed(maintenance)
