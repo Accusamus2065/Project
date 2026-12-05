@@ -65,13 +65,15 @@ def write_state(database, state):
 
 
 def public_status(database, env=None):
+    from . import service_photo_backup
     env = os.environ if env is None else env
+    photos = service_photo_backup.public_status(database, env)
     try:
         state = read_state(database)
     except (OSError, ValueError):
-        return {'status': 'failed', 'message': '备份状态无法读取，请检查服务器日志。'}
+        return {'status': 'failed', 'message': '备份状态无法读取，请检查服务器日志。', 'photos': photos}
     result = {k: state.get(k) for k in ('status', 'message', 'last_attempt', 'last_success', 'key', 'size', 'bucket_bytes', 'month_bytes')}
-    result.update(interval='每天一次', retention='7 天', bucket_limit=MAX_BUCKET_BYTES,
+    result.update(photos=photos, interval='每天一次', retention='7 天', bucket_limit=MAX_BUCKET_BYTES,
                   file_limit=MAX_FILE_BYTES, month_limit=MAX_MONTH_BYTES)
     if not configured(env):
         result.update(status='disabled', message='自动备份未启用；需要在正式服务配置完整的 R2 连接信息。')
@@ -84,7 +86,7 @@ def public_status(database, env=None):
     return result
 
 
-def client_from_env(env):
+def client_from_env(env, *, connect_timeout=10, read_timeout=120):
     endpoint = urlsplit(env['R2_ENDPOINT_URL'])
     if (endpoint.scheme != 'https' or not re.fullmatch(r'[a-f0-9]{32}(?:\.(?:eu|fedramp))?\.r2\.cloudflarestorage\.com', endpoint.hostname or '')
             or endpoint.username or endpoint.password or endpoint.port or endpoint.path not in ('', '/') or endpoint.query or endpoint.fragment):
@@ -94,7 +96,7 @@ def client_from_env(env):
     return boto3.client('s3', endpoint_url=env['R2_ENDPOINT_URL'].rstrip('/'), region_name='auto',
                        aws_access_key_id=env['R2_ACCESS_KEY_ID'], aws_secret_access_key=env['R2_SECRET_ACCESS_KEY'],
                        config=Config(signature_version='s3v4', retries={'total_max_attempts': 1},
-                                     connect_timeout=10, read_timeout=120,
+                                     connect_timeout=connect_timeout, read_timeout=read_timeout,
                                      request_checksum_calculation='when_required', response_checksum_validation='when_required',
                                      s3={'addressing_style': 'path'}))
 

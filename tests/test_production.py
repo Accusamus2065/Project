@@ -62,8 +62,10 @@ class ProductionTests(unittest.TestCase):
         waitress = Mock()
         with patch.dict('sys.modules', {'waitress': waitress}), \
                 patch('harvest.production.prepare', return_value=self.config), \
-                patch('harvest.backup.start'):
+                patch('harvest.backup.start'), \
+                patch('harvest.service_photo_backup.start') as start_photos:
             production.main()
+        start_photos.assert_called_once_with(self.config.database)
         fields = dict(id=1, buyer_id=1, bought=1, amount='300', file='')
         encoded_file_bytes = 4 * ((purchasing.LIMIT + 2) // 3)
         request_size = len(json.dumps(fields).encode()) + encoded_file_bytes

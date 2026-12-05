@@ -518,6 +518,8 @@ def main():
     server.origin = os.environ.get("HARVEST_ORIGIN")
     server.secure = os.environ.get("HARVEST_SECURE_COOKIE") == "1"
     print(f"Harvest running at http://{args.host}:{args.port}", flush=True)
+    from . import service_photo_backup
+    service_photo_backup.start(path)
     server.serve_forever()
 
 

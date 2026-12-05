@@ -108,3 +108,29 @@ SQLite 在线快照经完整性检查、gzip 压缩后上传，并回读 SHA-256
 上线验收：部署后检查经理状态为「备份已验证」，并在 R2 Objects 确认 `daily/harvest-日期.sqlite3.gz`。
 下载一份到隔离目录，解压后执行 SQLite `PRAGMA integrity_check;` 并核对数据；不要直接覆盖正在运行的正式数据库。
 恢复须先停止写入、保留当前数据库和 WAL 文件，再用核验后的快照替换数据库；恢复前应演练。
+
+## 维修照片存储与恢复
+
+在 Cloudflare R2 准备两个长期保留的 Standard 私有桶，分别用于维修照片和恢复副本。两者都应关闭公开访问，并保留 `evidence/` 内的对象。每日数据库快照的过期规则仅适用于数据库备份桶的 `daily/`。
+
+在现有 Render 服务设置以下变量：
+
+| 变量 | 填写内容 |
+| --- | --- |
+| `MAINTENANCE_R2_BUCKET` | 照片原件桶名 |
+| `MAINTENANCE_BACKUP_R2_BUCKET` | 照片副本桶名 |
+| `MAINTENANCE_R2_ACCESS_KEY_ID`、`MAINTENANCE_R2_SECRET_ACCESS_KEY` | 对照片原件桶有对象读写权限的凭据 |
+| `MAINTENANCE_BACKUP_R2_ACCESS_KEY_ID`、`MAINTENANCE_BACKUP_R2_SECRET_ACCESS_KEY` | 对照片副本桶有对象读写权限的凭据 |
+
+同一 Cloudflare 账号通常可沿用现有 `R2_ENDPOINT_URL`。如端点不同，可分别设置 `MAINTENANCE_R2_ENDPOINT_URL`、`MAINTENANCE_BACKUP_R2_ENDPOINT_URL`。密钥保存在 Render 的环境变量中。手动发布流程使用环境变量的 **Save only** 选项。
+
+照片在每一轮提交或验收后可通过原工单查看。后台每分钟检查待备份照片，副本读回且内容校验通过后记录成功时间。两个不同事件使用同一张照片时，历史保留两条关联，存储和复制按图片内容去重。本机练习使用数据库文件旁的 `.maintenance-photos` 和 `.maintenance-photo-backup` 两个目录；丢失整块本机磁盘会同时影响这两份文件。早期存于 SQLite 的照片继续随数据库快照恢复。
+
+恢复演练先把一份数据库快照还原到隔离目录。在可读取照片副本桶的环境中执行以下命令，会将丢失或受损的原件恢复到隔离数据库旁的本地目录。
+
+```sh
+python3 -m harvest.service_photo_backup restore --db /tmp/drill/harvest.sqlite3 --local-target
+python3 -m harvest.service_photo_backup verify --db /tmp/drill/harvest.sqlite3 --local-target
+```
+
+用本地配置打开演练库，抽查同一工单首次提交、退回、返工的图片并导出年度记录。经理的「备份状态」分别显示数据库和维修照片的验证结果。

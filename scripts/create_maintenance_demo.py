@@ -10,7 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from harvest import core
+from harvest import core, service_photos
 
 
 def populate(db):
@@ -90,6 +90,8 @@ def populate(db):
 
 def main():
     target = Path(sys.argv[1]) if len(sys.argv)>1 else ROOT / "data/maintenance-practice.sqlite3"
+    if service_photos.settings(os.environ) != 'local':
+        raise SystemExit("请在本地环境中创建练习库。")
     target.parent.mkdir(parents=True, exist_ok=True)
     if target.exists():
         raise SystemExit(f"保留现有数据，请指定新的演示库文件名：{target}")
@@ -101,6 +103,11 @@ def main():
         snapshot = Path(tmp) / "snapshot.sqlite3"
         with closing(core.connect(path)) as source, closing(sqlite3.connect(snapshot)) as output:
             source.backup(output)
+            objects = source.execute('SELECT digest,mime FROM service_photo_objects')
+            existing = service_photos.Store(path)
+            destination = service_photos.Store(target)
+            for digest, mime in objects:
+                destination.write(digest, existing.read(digest), mime)
             output.execute("PRAGMA journal_mode=DELETE")
         os.link(snapshot, target)
     print(target.resolve())

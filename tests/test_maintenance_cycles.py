@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from harvest import core, external_maintenance, maintenance, repairs, service_history
+from harvest import core, external_maintenance, maintenance, repairs, service_history, service_photos
 
 
 class MaintenanceCycles(unittest.TestCase):
@@ -170,6 +170,40 @@ class MaintenanceCycles(unittest.TestCase):
             service_history.rates(self.db, self.user("worker"), year)
         rates = service_history.rates(self.db, self.user("manager"), year)
         self.assertEqual([(r["name"], r["total"], r["rejected"]) for r in rates], [("worker", 2, 1)])
+
+    def test_storage_failure_rolls_back_work_and_retries_without_duplicate_events(self):
+        self.act("manager", "pm_equipment", name="Sink", category="设备")
+        oid = self.act("manager", "repair_create", equipment="Sink", location="Room", issue="Leak")["id"]
+        work = dict(id=oid, work="Fixed", cause="Wear", prevention="Inspect")
+        raw = b"\xff\xd8\xff test \xff\xd9"
+        image = base64.b64encode(raw).decode("ascii")
+        with patch.object(service_photos.Store, "write", side_effect=core.RuleError("offline")):
+            with self.assertRaisesRegex(core.RuleError, "offline"):
+                self.act("worker", "repair_submit", photo=image, **work)
+        order = self.listed(repairs)["orders"][0]
+        self.assertEqual((order["status"], order["history"]), ("open", []))
+        self.act("worker", "repair_submit", photo=image, **work)
+        self.act("inspector", "repair_reject", reason="Seal", id=oid, photo=image)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM service_photo_links").fetchone()[0], 2)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM service_photo_objects").fetchone()[0], 1)
+        self.assertEqual(self.db.execute("SELECT count(*) FROM service_photos").fetchone()[0], 0)
+
+    def test_legacy_evidence_and_new_files_can_coexist_on_the_same_order(self):
+        self.act("manager", "pm_equipment", name="Sink", category="设备")
+        oid = self.act("manager", "repair_create", equipment="Sink", location="Room", issue="Leak")["id"]
+        self.act("worker", "repair_submit", id=oid, work="Seal", cause="Wear", prevention="Inspect")
+        first = self.listed(repairs)["orders"][0]["history"][0]["id"]
+        raw = b"\xff\xd8\xff legacy \xff\xd9"
+        with self.db:
+            self.db.execute("INSERT INTO service_photos VALUES(?,?,?)", (first, "image/jpeg", raw))
+        new = b"\xff\xd8\xff returned \xff\xd9"
+        self.act("inspector", "repair_reject", id=oid, reason="Leak",
+                 photo=base64.b64encode(new).decode("ascii"))
+        events = self.listed(repairs)["orders"][0]["history"]
+        self.assertEqual([e["photo_id"] for e in events], [e["id"] for e in events])
+        for event, expected in zip(events, (raw, new)):
+            self.assertEqual(service_history.photo(self.db, self.user("inspector"), event["id"]),
+                             (expected, "image/jpeg"))
 
     def test_forecast_month_end_preserves_schedule_and_omits_retired_plans(self):
         equipment, _ = self.plan("2026-12-31")

@@ -3,7 +3,7 @@ import base64
 import binascii
 from zoneinfo import ZoneInfo
 import datetime as dt
-from . import core
+from . import core, service_photos
 
 # Previous work states are also used for returned tasks so existing databases keep their constraints.
 FLOWS = {
@@ -13,7 +13,7 @@ FLOWS = {
 }
 ACTIONS = {action: (flow, kind) for flow, spec in FLOWS.items()
            for action, kind in [(spec[-1], "submit"), (flow+"_verify", "pass"), (flow+"_reject", "reject")]}
-PHOTO_LIMIT = 2_000_000
+PHOTO_LIMIT = service_photos.LIMIT
 
 
 def initialize(db):
@@ -24,13 +24,15 @@ def initialize(db):
     db.execute("CREATE INDEX IF NOT EXISTS service_events_record ON service_events(flow,record_id,id)")
     db.execute("""CREATE TABLE IF NOT EXISTS service_photos(event_id INTEGER PRIMARY KEY REFERENCES service_events(id),
         mime TEXT NOT NULL, image BLOB NOT NULL)""")
+    service_photos.initialize(db)
 
 
 def attach(db, flow, rows):
     by_id = {r["id"]: r for r in rows}
     for r in rows:
         r.update(history=[], review_owner=None)
-    for event in db.execute("""SELECT e.*,p.event_id AS photo_id FROM service_events e
+    for event in db.execute("""SELECT e.*,coalesce(l.event_id,p.event_id) AS photo_id FROM service_events e
+            LEFT JOIN service_photo_links l ON l.event_id=e.id
             LEFT JOIN service_photos p ON p.event_id=e.id WHERE flow=? ORDER BY e.id""",(flow,)):
         r = by_id.get(event["record_id"])
         if r is not None:
@@ -55,6 +57,10 @@ def pending(db,flow,user,flags):
 def decode_photo(value):
     if not value:
         return None
+    if not isinstance(value, str):
+        raise core.RuleError("照片数据无效")
+    if len(value) > ((PHOTO_LIMIT + 2) // 3) * 4:
+        raise core.RuleError("照片不能超过 2 MB")
     try:
         raw = base64.b64decode(value, validate=True)
     except (ValueError, TypeError, binascii.Error):
@@ -124,18 +130,22 @@ def transition(db,user,action,data):
         note = ("频率合理" if data["frequency"]=="ok" else "频率需调整") + (" · "+note if note else "")
     event_id = append(kind,user["id"],user["name"],now,note,delay)
     if photo:
-        db.execute("INSERT INTO service_photos VALUES(?,?,?)",(event_id,*photo))
+        service_photos.attach(db,event_id,*photo)
     return {"ok":True,"id":rid}
 
 
 def photo(db,user,event_id):
     from . import repairs
     rights = repairs.permissions(db,user)
-    row = db.execute("""SELECT e.flow,e.record_id,p.mime,p.image FROM service_photos p
-        JOIN service_events e ON e.id=p.event_id WHERE e.id=?""",(event_id,)).fetchone()
+    row = db.execute("""SELECT e.flow,e.record_id,coalesce(o.mime,p.mime) AS mime,p.image,o.digest
+        FROM service_events e LEFT JOIN service_photos p ON p.event_id=e.id
+        LEFT JOIN service_photo_links l ON l.event_id=e.id LEFT JOIN service_photo_objects o ON o.digest=l.digest
+        WHERE e.id=? AND (p.event_id IS NOT NULL OR l.event_id IS NOT NULL)""",(event_id,)).fetchone()
     if row and (rights["repair"] or rights["verify"] or
                 (rights["create"] and row["flow"]=="repair" and db.execute(
                     "SELECT 1 FROM repairs WHERE id=? AND creator=?",(row["record_id"],user["id"])).fetchone())):
+        if row["digest"]:
+            return service_photos.Store(service_photos.database_path(db)).read(row["digest"]),row["mime"]
         return row["image"],row["mime"]
     raise core.RuleError("照片不可用")
 
