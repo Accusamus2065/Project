@@ -93,9 +93,9 @@ function pmPlanForm(e,p={},today,choices=[]) {
   'pm_plan','保存计划',p.id);
 }
 function pmTaskFacts(t,lang="zh") {
- const pairs=[['设备 / Equipment',t.equipment],['类别 / Category',t.category],['型号 / Model',t.model],
-  ['用途 / Description',t.description],['维护内容 / Maintenance',t.content],['原计划日期 / Scheduled date',t.due],
-  ['原定周期 / Planned interval',t.interval+' '+reportChoice(pmUnits[t.unit],lang)],['状态 / Status',reviewStatus(t,pmStatus,lang)],
+ const pairs=[['类别 / Category',t.category],['型号 / Model',t.model],
+  ['用途 / Description',t.description],['原计划日期 / Scheduled date',t.due],
+  ['原定周期 / Planned interval',t.interval+' '+reportChoice(pmUnits[t.unit],lang)],
   ['执行人 / Completed by',t.worked_by],['完成时间 / Completed on',t.worked && businessTime(t.worked)],
   ['完成备注 / Work notes',t.work_note],['检查人 / Verified by',t.verified_by],
   ['验收时间 / Verified on',t.verified && businessTime(t.verified)],
@@ -145,30 +145,57 @@ function pmDocument(rows,lang,title,year) {
  }).join('');
 }
 
+function pmDeadlineLabel(task) {
+ return lastServiceAction(task)?.kind==='reject'?'返工期限 / Rework deadline':'首次提交期限 / Initial deadline';
+}
+function pmReturnNote(note) {
+ const text=esc(note);
+ if(note.length<=100 && note.split('\n').length<=3)
+  return `<div class="pm-return-note"><b>退回原因</b><p>${text}</p></div>`;
+ return `<div class="pm-return-note"><b>退回原因</b>
+  <p class="pm-note-preview" aria-hidden="true">${text}</p>
+  <details><summary><span>展开完整原因</span><span>收起原因</span></summary><p>${text}</p></details></div>`;
+}
+function pmTaskSummary(t) {
+ const latest=lastServiceAction(t);
+ const late=pmOverdue(t,localDate());
+ const status=late?(latest?.kind==='reject'?'返工逾期':'首次提交逾期'):reviewStatus(t,pmStatus);
+ const deadline=t.status==='open'?`<div class="pm-current-deadline"><span>${reportChoice(pmDeadlineLabel(t))}</span><b>${esc(t.submission_deadline||'未记录')}</b></div>`:'';
+ const returned=latest?.kind==='reject'?pmReturnNote(latest.note):'';
+ return `<section class="pm-task-summary full"><div class="pm-summary-heading"><h3>${esc(t.equipment)}</h3><span class="badge ${late?'pm-late':t.status==='open'?'pm-current':''}">${status}</span></div>
+  <p>${esc(t.content)}</p>${deadline}${returned}</section>`;
+}
+function pmReworkDeadlineField() {
+ const today=localDate();
+ const suggested=new Date(today+'T12:00:00Z');
+ suggested.setUTCDate(suggested.getUTCDate()+7);
+ return field('返工期限','rework_due',suggested.toISOString().slice(0,10),'date',`min="${today}"`,
+  '员工可在所选日期当天提交返工。');
+}
 function pmTaskDetail(t,rights) {
- const facts=pmTaskFacts(t)+serviceHistory(t), title='维护记录';
+ const facts=pmTaskFacts(t)+serviceHistory(t), summary=pmTaskSummary(t), title='维护记录';
+ const formContext=summary+`<details class="pm-context full"><summary>设备资料与验收记录</summary>${facts}</details>`;
  const workLabel=t.review_owner?'登记返工':'登记完成';
- const work=t.status==='open' && rights.work && (!t.worker || t.worker===state.user.id);
+ const work=t.status==='open' && rights.work && (!t.work_owner || t.work_owner===state.user.id);
  const verify=mayReview(t,t.worker,rights.verify);
- showModal(title,facts+'<div class="form-actions"><button id="print-repair">导出文档</button>'+
-  rejectButton(verify)+(work || verify ? `<button id="pm-action" class="primary">${work?workLabel:'检查验收'}</button>`:'')+'</div>');
+ showModal(title,summary+facts+'<div class="form-actions"><button id="print-repair">导出文档</button>'+
+  transferButton(t)+rejectButton(verify)+(work || verify ? `<button id="pm-action" class="primary">${work?workLabel:'检查验收'}</button>`:'')+'</div>');
  modal.querySelector('#print-repair').onclick=()=>equipmentExport('维护记录 / Preventive maintenance record',[t],pmDocument);
- bindReject(t,'pm_reject');
+ bindReject(t,'pm_reject',()=>formContext+repairText('退回原因','reason')+pmReworkDeadlineField());
+ bindTransfer(t,'pm');
  modal.querySelector('#pm-action')?.addEventListener('click',()=>{
   modal.close();
-  if(work) serviceForm(t,title,facts+pmArea('完成备注','note','',!!t.review_owner)+(pmOverdue(t,localDate())?pmArea('延迟原因','delay_reason','',true):''),'pm_complete','提交验收');
-  else serviceForm(t,title,facts+'<label class="full">维护频率<select required name="frequency"><option value="">请选择</option><option value="ok">合理</option><option value="adjust">需要调整</option></select></label>'+
+  if(work){
+   const redo=lastServiceAction(t)?.kind==='reject';
+   const reason=pmOverdue(t,localDate())?pmArea(redo?'返工延迟原因':'首次提交延迟原因',redo?'rework_delay_reason':'delay_reason','',true):'';
+   serviceForm(t,workLabel,formContext+pmArea(redo?'返工内容':'完成备注','note','',redo)+reason,'pm_complete','提交验收');
+  } else serviceForm(t,title,formContext+'<label class="full">维护频率<select required name="frequency"><option value="">请选择</option><option value="ok">合理</option><option value="adjust">需要调整</option></select></label>'+
    pmArea('验收备注','note'),'pm_verify','验收并关闭');
  });
 }
 
-function pmSunday(date) {
- const day=new Date(date+'T12:00:00Z');
- day.setUTCDate(day.getUTCDate()+(7-day.getUTCDay())%7);
- return day.toISOString().slice(0,10);
-}
 function pmOverdue(task,today) {
- return task.status==='open' && pmSunday(task.due)<today;
+ return task.status==='open' && !!task.submission_deadline && task.submission_deadline<today;
 }
 
 async function maintenancePage() {
@@ -202,9 +229,10 @@ async function maintenancePage() {
      month ? t.due.startsWith(date||month) : t.status!=='closed');
     if(pmView==='tasks') rows.reverse();
     body=rows.map(t=>{
-     const late=pmOverdue(t,today), redo=t.status==='open' && t.review_owner;
-     const label=late?(redo?'返工逾期':'已逾期'):reviewStatus(t,pmStatus);
-     return equipmentRecord(t.equipment,t.content,['计划 '+t.due,'窗口截至 '+pmSunday(t.due),t.category],label,btn('pm-task',t.id,'查看'),late?'pm-late':t.status==='open'?'pm-current':'');
+     const late=pmOverdue(t,today), redo=lastServiceAction(t)?.kind==='reject';
+     const label=late?(redo?'返工逾期':'首次提交逾期'):reviewStatus(t,pmStatus);
+     const deadline=t.status==='open'?reportChoice(pmDeadlineLabel(t))+' '+(t.submission_deadline||'未记录'):'';
+     return equipmentRecord(t.equipment,t.content,['计划 '+t.due,deadline,handoffAssignee(t),t.category],label,btn('pm-task',t.id,'查看'),late?'pm-late':t.status==='open'?'pm-current':'');
     }).join('');
     if(pmView==='tasks'){
      const future=month?predictions.filter(t=>t.due.startsWith(date||month)):data.upcoming;

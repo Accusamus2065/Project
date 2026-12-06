@@ -100,6 +100,119 @@ class MaintenanceCycles(unittest.TestCase):
                 with self.assertRaises(core.RuleError):
                     self.act("inspector", verify, id=oid, **approval)
 
+    def test_manager_handoff_routes_rework_and_review_across_all_flows(self):
+        equipment = self.act("manager", "pm_equipment", name="Boiler", category="Heating")["id"]
+        repair = self.act("manager", "repair_create", equipment_id=equipment, location="Plant", issue="Leak")["id"]
+        self.plan(self.today.isoformat())
+        pm = self.listed(maintenance)["tasks"][0]["id"]
+        external = self.act("manager", "external_create", equipment_id=equipment,
+                            remind_on=self.today.isoformat())["id"]
+        self.act("worker", "external_book", id=external, appointment="2026-11-26T10:00")
+        cases = [
+            ("repair", repairs, "orders", repair, "repair_submit",
+             {"work":"Seal joint", "cause":"Wear", "prevention":"Inspect"}, {}),
+            ("pm", maintenance, "tasks", pm, "pm_complete", {"note":"Inspect seal"}, {"frequency":"ok"}),
+            ("external", external_maintenance, "orders", external, "external_visit", {}, {"report_received":"yes"}),
+        ]
+        worker, coworker, manager = [self.user(n)["id"] for n in ("worker", "coworker", "manager")]
+        for flow, module, key, oid, submit, work, approval in cases:
+            with self.subTest(flow=flow):
+                def options():
+                    return service_history.transfer_options(self.db, self.user("manager"), flow, oid)
+                def handoff(who, recipient, revision, reason="Cover leave"):
+                    return self.act(who, "service_transfer", flow=flow, id=oid, to_id=recipient,
+                                    revision=revision, reason=reason)
+                self.act("worker", submit, id=oid, **work)
+                self.act("inspector", flow+"_reject", id=oid, reason="Redo seal",
+                         **({"rework_due":"2026-12-03"} if flow == "pm" else {}))
+                stage = options()
+                self.assertEqual((stage["role"], stage["from_name"]), ("work", "worker"))
+                candidates = {row["id"] for row in stage["candidates"]}
+                self.assertIn(coworker, candidates)
+                self.assertNotIn(worker, candidates)
+                self.assertNotIn(self.user("inspector")["id"], candidates)
+                for who, recipient, reason in (("worker", coworker, "Leave"), ("manager", worker, "Leave"),
+                                               ("manager", coworker, "  ")):
+                    with self.assertRaises(core.RuleError):
+                        handoff(who, recipient, stage["revision"], reason)
+                with self.assertRaises(core.RuleError):
+                    self.act("coworker", submit, id=oid, **work)
+                handoff("manager", coworker, stage["revision"])
+                with self.assertRaises(core.RuleError):
+                    handoff("manager", manager, stage["revision"])
+                self.assertEqual(self.pending(module, "worker"), 0)
+                self.assertEqual(self.pending(module, "coworker"), 1)
+                if flow == "pm":
+                    self.assertEqual(self.listed(module)[key][0]["submission_deadline"], "2026-12-03")
+                with self.assertRaises(core.RuleError):
+                    self.act("worker", submit, id=oid, **work)
+                self.act("coworker", submit, id=oid, **work)
+                stage = options()
+                self.assertEqual((stage["role"], stage["from_name"]), ("review", "inspector"))
+                self.assertFalse({worker, coworker} & {r["id"] for r in stage["candidates"]})
+                with self.assertRaises(core.RuleError):
+                    handoff("manager", worker, stage["revision"])
+                handoff("manager", manager, stage["revision"], "Inspector on leave")
+                self.assertEqual(self.pending(module, "inspector"), 0)
+                self.assertEqual(self.pending(module, "manager"), 1)
+                for who in ("worker", "coworker", "inspector"):
+                    with self.assertRaises(core.RuleError):
+                        self.act(who, flow+"_verify", id=oid, **approval)
+                self.act("manager", flow+"_verify", id=oid, **approval)
+                history = self.listed(module)[key][0]["history"]
+                self.assertEqual([h["kind"] for h in history],
+                                 ["submit", "reject", "transfer", "submit", "transfer", "pass"])
+                changes = [h for h in history if h["kind"] == "transfer"]
+                self.assertEqual([(h["transfer_role"], h["from_name"], h["to_name"], h["actor_name"], h["note"])
+                                  for h in changes], [("work","worker","coworker","manager","Cover leave"),
+                                                      ("review","inspector","manager","manager","Inspector on leave")])
+                for event in changes:
+                    self.assertIsNotNone(dt.datetime.fromisoformat(event["at"]).tzinfo)
+                self.assertEqual([h["worker"] for h in history if h["kind"] in ("reject", "pass")],
+                                 [worker, coworker])
+                with self.assertRaises(core.RuleError):
+                    handoff("manager", worker, history[-1]["id"])
+                year = dt.datetime.fromisoformat(history[-1]["at"]).astimezone(ZoneInfo("America/Toronto")).year
+                rates = [r for r in service_history.rates(self.db, self.user("manager"), year) if r["flow"] == flow]
+                self.assertEqual({r["id"]: (r["total"], r["rejected"], r["completed"]) for r in rates},
+                                 {worker: (1, 1, 0), coworker: (1, 0, 1)})
+
+    def test_handoff_rechecks_eligibility_and_preserves_historical_names(self):
+        self.plan(self.today.isoformat())
+        oid = self.listed(maintenance)["tasks"][0]["id"]
+        self.act("worker", "pm_complete", id=oid)
+        self.act("inspector", "pm_reject", id=oid, reason="Redo seal")
+        opts = service_history.transfer_options(self.db, self.user("manager"), "pm", oid)
+        data = dict(flow="pm", id=oid, to_id=self.user("coworker")["id"], reason="On leave", revision=opts["revision"])
+        with self.assertRaises(core.RuleError):
+            service_history.transfer_options(self.db, self.user("worker"), "pm", oid)
+        for flag, value in (("deleted", 1), ("repair_work_access", 0)):
+            with self.db:
+                self.db.execute(f"UPDATE users SET {flag}=? WHERE username='coworker'", (value,))
+            with self.assertRaises(core.RuleError):
+                self.act("manager", "service_transfer", **data)
+            self.assertEqual(self.pending(maintenance, "worker"), 1)
+            with self.db:
+                self.db.execute(f"UPDATE users SET {flag}=? WHERE username='coworker'", (1-value,))
+        self.act("manager", "service_transfer", **data)
+        self.db.execute("UPDATE users SET name='New name' WHERE username='coworker'")
+        self.assertEqual(self.listed(maintenance)["tasks"][0]["history"][-1]["to_name"], "coworker")
+
+    def test_stalled_review_with_no_independent_replacement(self):
+        self.plan(self.today.isoformat())
+        oid = self.listed(maintenance)["tasks"][0]["id"]
+        self.act("manager", "pm_complete", id=oid)
+        self.act("inspector", "pm_reject", id=oid, reason="Recheck")
+        self.act("manager", "pm_complete", id=oid, note="Rechecked")
+        self.db.execute("UPDATE users SET repair_verify_access=0 WHERE username='worker'")
+        opts = service_history.transfer_options(self.db, self.user("manager"), "pm", oid)
+        self.assertEqual((opts["role"], opts["candidates"]), ("review", []))
+        with self.assertRaises(core.RuleError):
+            self.act("manager", "service_transfer", flow="pm", id=oid, to_id=self.user("manager")["id"],
+                     reason="No other verifier available", revision=opts["revision"])
+        self.assertEqual(self.pending(maintenance, "inspector"), 1)
+        self.act("inspector", "pm_verify", id=oid, frequency="ok")
+
     def test_first_pass_and_per_inspection_use_different_denominators(self):
         equipment = self.act("manager", "pm_equipment", name="Pump", category="Air")["id"]
         for index in range(10):
@@ -166,6 +279,77 @@ class MaintenanceCycles(unittest.TestCase):
         self.act("worker", "pm_complete", id=other["id"], delay_reason="Waiting for filter")
         record = next(t for t in self.listed(maintenance)["tasks"] if t["id"] == other["id"])
         self.assertEqual(record["history"][0]["delay_reason"], "Waiting for filter")
+
+    def test_each_submission_keeps_its_own_deadline_and_delay_reason(self):
+        self.today = dt.date(2026, 12, 4)  # Friday
+        self.plan("2026-12-04")
+        task, = self.listed(maintenance)["tasks"]
+        oid = task["id"]
+        self.act("worker", "pm_complete", id=oid, note="First visit")
+        self.today = dt.date(2026, 12, 7)  # Monday of the following week
+        self.act("inspector", "pm_reject", id=oid, reason="Adjust seal", rework_due="2026-12-09")
+        self.assertEqual(self.listed(maintenance)["tasks"][0]["submission_deadline"], "2026-12-09")
+        self.today = dt.date(2026, 12, 9)
+        self.act("worker", "pm_complete", id=oid, note="Adjusted")
+        self.act("inspector", "pm_reject", id=oid, reason="Replace seal", rework_due="2026-12-10")
+        self.today = dt.date(2026, 12, 11)
+        for reason in ({}, {"rework_delay_reason": "   "}, {"delay_reason": "Old field"}):
+            with self.subTest(reason=reason), self.assertRaises(core.RuleError):
+                self.act("worker", "pm_complete", id=oid, **reason)
+        task, = self.listed(maintenance)["tasks"]
+        self.assertEqual((task["status"], len(task["history"])), ("open", 4))
+        self.act("worker", "pm_complete", id=oid, note="Replaced", rework_delay_reason="Part arrived late")
+        self.act("inspector", "pm_verify", id=oid, frequency="ok")
+        history = self.listed(maintenance)["tasks"][0]["history"]
+        self.assertEqual([(h["deadline"], h["timeliness"], h["delay_reason"])
+                          for h in history if h["kind"] == "submit"], [
+            ("2026-12-06", "on_time", ""), ("2026-12-09", "on_time", ""),
+            ("2026-12-10", "late", "Part arrived late")])
+        self.assertEqual([h["deadline"] for h in history if h["kind"] == "reject"],
+                         ["2026-12-09", "2026-12-10"])
+
+    def test_late_first_submission_and_deadline_validation_on_return(self):
+        self.plan("2026-11-26")
+        oid = self.listed(maintenance)["tasks"][0]["id"]
+        self.today = dt.date(2026, 11, 30)
+        self.act("worker", "pm_complete", id=oid, delay_reason="Equipment in use")
+        for due in ("", "2026-11-29", "2026-11-31", "20261130", None):
+            with self.subTest(due=due), self.assertRaises(core.RuleError):
+                self.act("inspector", "pm_reject", id=oid, reason="Check again", rework_due=due)
+        self.act("inspector", "pm_reject", id=oid, reason="Check again")
+        self.today = dt.date(2026, 12, 7)
+        self.act("worker", "pm_complete", id=oid)
+        first, rejection, redo = self.listed(maintenance)["tasks"][0]["history"]
+        self.assertEqual((first["deadline"], first["timeliness"], first["delay_reason"]),
+                         ("2026-11-29", "late", "Equipment in use"))
+        self.assertEqual((rejection["deadline"], redo["deadline"], redo["timeliness"]),
+                         ("2026-12-07", "2026-12-07", "on_time"))
+
+    def test_existing_return_without_deadline_remains_submittable(self):
+        self.plan(self.today.isoformat())
+        oid = self.listed(maintenance)["tasks"][0]["id"]
+        self.act("worker", "pm_complete", id=oid)
+        self.act("inspector", "pm_reject", id=oid, reason="Check alignment")
+        # Simulate the on-disk event schema from before deadline tracking was added.
+        with self.db:
+            self.db.execute("ALTER TABLE service_events DROP COLUMN timeliness")
+            self.db.execute("ALTER TABLE service_events DROP COLUMN deadline")
+            self.db.execute("UPDATE service_events SET at='2026-11-30T04:59:59+00:00' WHERE kind='submit'")
+        core.initialize(self.path)
+        self.today = dt.date(2026, 12, 10)
+        task, = self.listed(maintenance)["tasks"]
+        self.assertIsNone(task["submission_deadline"])
+        self.assertEqual((task["history"][0]["deadline"], task["history"][0]["timeliness"]),
+                         ("2026-11-29", "on_time"))
+        self.assertEqual(task["history"][-1]["note"], "Check alignment")
+        for old_timestamp in ("2026-11-30T02:00:00", "unavailable"):
+            with self.db:
+                self.db.execute("UPDATE service_events SET at=? WHERE kind='submit'", (old_timestamp,))
+            first = self.listed(maintenance)["tasks"][0]["history"][0]
+            self.assertIsNone(first["timeliness"])
+        self.act("worker", "pm_complete", id=oid, note="Realigned")
+        redo = self.listed(maintenance)["tasks"][0]["history"][-1]
+        self.assertEqual((redo["deadline"], redo["timeliness"], redo["delay_reason"]), (None, None, ""))
 
     def test_reactivation_recovers_same_asset_without_backfilling_paused_months(self):
         equipment, plan = self.plan("2026-11-26")

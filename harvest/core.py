@@ -772,6 +772,8 @@ def save_workflow(db, user, data):
 
 def mutate(db, user, action, data):
     from . import service_history
+    if action == "service_transfer":
+        return service_history.transfer(db,user,data)
     if action in service_history.ACTIONS:
         return service_history.transition(db,user,action,data)
     if action.startswith("external_"):

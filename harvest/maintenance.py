@@ -67,6 +67,29 @@ def week_end(day):
     return day + dt.timedelta(days=6-day.weekday())
 
 
+def submission_deadline(task, last_return):
+    if last_return is not None:
+        # Older returns had no agreed deadline.
+        return last_return["deadline"]
+    return week_end(dt.date.fromisoformat(task["due"])).isoformat()
+
+
+def rework_deadline(data, today):
+    if "rework_due" not in data:
+        # Clients predating the date picker receive the same default as the form.
+        return (today + dt.timedelta(days=7)).isoformat()
+    value = data["rework_due"]
+    try:
+        day = dt.date.fromisoformat(value)
+        if day.isoformat() != value:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise core.RuleError("请选择有效的返工截止日期")
+    if day < today:
+        raise core.RuleError("返工截止日期不能早于退回当天")
+    return value
+
+
 def synchronize(db):
     today = week_end(core.business_today())
     args = (today.isoformat(),)
@@ -111,7 +134,7 @@ def listing(db,user):
     return {"equipment":rows("SELECT * FROM pm_equipment ORDER BY retired,category,name,id"),
             "plans":rows("""SELECT p.*,a.plan_id IS NOT NULL AS needs_adjustment FROM pm_plans p
                 LEFT JOIN pm_adjustments a ON a.plan_id=p.id ORDER BY next_due,p.id"""),
-            "tasks":service_history.attach(db,"pm",rows("SELECT * FROM pm_tasks ORDER BY due DESC,id DESC")),
+            "tasks":service_history.attach(db,"pm",rows(service_history.assigned_records("pm")+" ORDER BY due DESC,id DESC")),
             "week_end":week_end(core.business_today()).isoformat(),
             "upcoming":forecast(db, week_end(core.business_today())+dt.timedelta(days=1),week_end(core.business_today())+dt.timedelta(days=7)) if core.business_today().weekday()>=4 else [],
             "today":core.business_today().isoformat(),"permissions":rights}

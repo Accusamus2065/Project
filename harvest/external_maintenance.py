@@ -31,7 +31,7 @@ def listing(db,user):
     return {"permissions":{"work":flags["repair"],"verify":flags["verify"]},
             "today":core.business_today().isoformat(),
             "orders":service_history.attach(db,"external",[dict(row) for row in db.execute(
-                "SELECT * FROM external_maintenance ORDER BY remind_on,id")])}
+                service_history.assigned_records("external")+" ORDER BY remind_on,id")])}
 
 
 def calendar_value(value, appointment=False):

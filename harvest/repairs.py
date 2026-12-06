@@ -39,7 +39,7 @@ def listing(db, user):
     rights = permissions(db, user)
     if not any(rights.values()):
         raise core.RuleError("没有维修工单权限")
-    sql = "SELECT * FROM repairs"
+    sql = service_history.assigned_records("repair")
     args = ()
     if not (rights["repair"] or rights["verify"]):
         sql += " WHERE creator=?"

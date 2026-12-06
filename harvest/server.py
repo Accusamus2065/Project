@@ -136,6 +136,10 @@ class Handler(BaseHTTPRequestHandler):
                 if parsed.path == "/api/service-rates":
                     year = core.number(parse_qs(parsed.query).get("year",[None])[0],"年度",minimum=2000,maximum=2199)
                     return self.send(200,service_history.rates(db,user,year))
+                if parsed.path == "/api/service-transfer-options":
+                    query = parse_qs(parsed.query)
+                    return self.send(200,service_history.transfer_options(
+                        db,user,query.get("flow",[None])[0],query.get("id",[None])[0]))
                 if parsed.path == "/api/maintenance-forecast":
                     flags = repairs.permissions(db,user)
                     if not (flags["verify"] or flags["repair"]):

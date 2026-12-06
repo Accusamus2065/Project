@@ -31,15 +31,16 @@ function externalDetail(order,rights) {
  const facts=externalFacts(order)+serviceHistory(order);
  const visitLabel=order.review_owner?'登记返工':'登记到场完成';
  const book=rights.work && !order.visitor_recorder && ['planned','booked'].includes(order.status);
- const visit=rights.work && (!order.visitor_recorder || order.visitor_recorder===state.user.id) && order.status==='booked';
+ const visit=rights.work && (!order.work_owner || order.work_owner===state.user.id) && order.status==='booked';
  const verify=mayReview(order,order.visitor_recorder,rights.verify);
  showModal('第三方维护记录',facts+
   '<div class="form-actions pm-actions"><button id="print-repair">导出文档</button>'+
-  (book?`<button id="external-book" class="${visit?'':'primary'}">${visit?'更改预约':'登记预约'}</button>`:'')+
+  transferButton(order)+(book?`<button id="external-book" class="${visit?'':'primary'}">${visit?'更改预约':'登记预约'}</button>`:'')+
   (visit?`<button class="primary" id="external-visit">${visitLabel}</button>`:'')+
   rejectButton(verify)+(verify?'<button class="primary" id="external-verify">验收</button>':'')+'</div>');
  modal.querySelector('#print-repair').onclick=()=>equipmentExport('第三方维护记录 / External service record',[order],externalDocument);
  bindReject(order,'external_reject');
+ bindTransfer(order,'external');
  modal.querySelector('#external-book')?.addEventListener('click',()=>{
   modal.close();
   formModal('登记预约',field('预约时间（多伦多）','appointment',order.appointment || '','datetime-local'),
@@ -77,7 +78,7 @@ async function externalMaintenancePage() {
    const rows=orders.filter(o=>(o.status==='closed')===externalClosed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([closed,label])=>`<button data-external-filter="${closed}" aria-pressed="${closed===externalClosed}">${label} · ${orders.filter(o=>(o.status==='closed')===closed).length}</button>`).join('');
    panel.innerHTML=equipmentToolbar('服务任务',filters,yearTools('external-year',years,selectedYear,'<button id="external-print-year">导出年度记录</button>'))+
-    (rows.map(o=>equipmentRecord(o.equipment,o.appointment?'预约 · '+o.appointment.replace('T',' '):'',['预约提醒 '+o.remind_on],o.status==='planned' && o.remind_on<today?'预约逾期':reviewStatus(o,externalStages),`<button data-external-order="${o.id}">查看</button>`)).join('') || '<p class="empty">暂无任务</p>');
+    (rows.map(o=>equipmentRecord(o.equipment,o.appointment?'预约 · '+o.appointment.replace('T',' '):'',['预约提醒 '+o.remind_on,handoffAssignee(o)],o.status==='planned' && o.remind_on<today?'预约逾期':reviewStatus(o,externalStages),`<button data-external-order="${o.id}">查看</button>`)).join('') || '<p class="empty">暂无任务</p>');
    enhanceLotPickers(panel);
   }
   panel.onclick=e=>{

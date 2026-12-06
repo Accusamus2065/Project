@@ -19,22 +19,51 @@ function repairForm(title,fields,action,button,id) {
  modal.querySelector('[type=submit]').textContent=button;
 }
 
+function lastServiceAction(record) {
+ return record.history?.findLast(event=>event.kind!=='transfer');
+}
 function reviewStatus(record,stages,lang='zh') {
- const redo=record.history?.at(-1)?.kind==='reject';
+ const redo=lastServiceAction(record)?.kind==='reject';
  return reportChoice(redo?'待返工 / Rework required':stages[record.status],lang);
 }
 function mayReview(record,worker,allowed) {
  return allowed && record.status==='review' && worker!==state.user.id &&
+  !record.history?.some(event=>event.kind==='submit' && event.actor===state.user.id) &&
   (!record.review_owner || record.review_owner===state.user.id);
 }
 function serviceHistory(record,lang='zh') {
  if(!record.history?.length) return '';
  const text=label=>reportChoice(label,lang);
  const labels={submit:'提交验收 / Submitted',reject:'退回返工 / Returned for rework',pass:'验收通过 / Accepted'};
+ let returned=false;
  return '<section class="service-history full"><h3>'+text('执行与验收记录 / Work and inspection history')+'</h3>'+
-  record.history.map(h=>`<div class="service-event-${esc(h.kind)}"><strong>${text(labels[h.kind])}</strong> · ${esc(h.actor_name)} · ${esc(businessTime(h.at))}
-   ${h.note?`<p>${esc(h.note)}</p>`:''}${h.delay_reason?`<p>${text('延迟原因 / Delay reason')} · ${esc(h.delay_reason)}</p>`:''}
-   ${h.photo_id?`<a href="/api/service-photo?id=${h.photo_id}" target="_blank" rel="noopener"><img src="/api/service-photo?id=${h.photo_id}" alt="${text('照片凭证 / Photo evidence')}"></a>`:''}</div>`).join('')+'</section>';
+  record.history.map(h=>{
+   if(h.kind==='transfer'){
+    const title=text(h.transfer_role==='work'?'转交返工 / Rework reassigned':'转交复验 / Reinspection reassigned');
+    return `<div class="service-event-transfer"><strong>${title}</strong>
+     <p>${text('原负责人 / Previous assignee')} · ${esc(h.from_name)}</p><p>${text('接手人 / New assignee')} · ${esc(h.to_name)}</p>
+     <p>${text('转交原因 / Reason for reassignment')} · ${esc(h.note)}</p>
+     <p class="handoff-byline">${text('经办经理 / Manager')} · ${esc(h.actor_name)} · ${esc(businessTime(h.at))}</p></div>`;
+   }
+   let title=text(labels[h.kind]), timing='', outcome='', reason=text('延迟原因 / Delay reason');
+   if(h.flow==='pm' && h.kind==='reject'){
+    returned=true;
+    timing=text('返工期限 / Rework deadline')+' · '+(h.deadline || text('未记录 / Not recorded'));
+   }
+   if(h.flow==='pm' && h.kind==='submit'){
+    const redo=returned;
+    title=text(redo?'返工提交 / Rework submission':'首次提交 / Initial submission');
+    const status={on_time:'按时 / On time',late:'逾期 / Late'};
+    outcome=`<span class="pm-outcome ${esc(h.timeliness || 'unknown')}">${text(status[h.timeliness] || '时效未记录 / Timeliness not recorded')}</span>`;
+    if(h.deadline) timing=text(redo?'返工期限 / Rework deadline':'首次提交期限 / Initial deadline')+' '+h.deadline;
+    if(h.timeliness==='late') reason=text(redo?'返工延迟原因 / Rework delay reason':'首次提交延迟原因 / Initial delay reason');
+   }
+   const byline=esc(h.actor_name)+' · '+esc(businessTime(h.at));
+   const heading=h.flow==='pm'?`<div class="pm-event-head"><strong>${title}</strong>${outcome}</div><small class="pm-byline">${byline}</small>`:`<strong>${title}</strong> · ${byline}`;
+   return `<div class="service-event-${esc(h.kind)}">${heading}
+    ${timing?`<p class="pm-event-deadline">${esc(timing)}</p>`:''}${h.note?`<p>${esc(h.note)}</p>`:''}${h.delay_reason?`<p>${reason} · ${esc(h.delay_reason)}</p>`:''}
+    ${h.photo_id?`<a href="/api/service-photo?id=${h.photo_id}" target="_blank" rel="noopener"><img src="/api/service-photo?id=${h.photo_id}" alt="${text('照片凭证 / Photo evidence')}"></a>`:''}</div>`;
+  }).join('')+'</section>';
 }
 async function prepareServicePhoto(values) {
  const file=values.photo;
@@ -62,11 +91,50 @@ function serviceForm(record,title,fields,action,button) {
 function rejectButton(allowed) {
  return allowed?'<button id="service-reject" class="danger">退回返工</button>':'';
 }
-function bindReject(record,action) {
+function bindReject(record,action,fields=()=>repairText('退回原因','reason')) {
  modal.querySelector('#service-reject')?.addEventListener('click',()=>{
   modal.close();
-  serviceForm(record,'退回原执行人',repairText('退回原因','reason'),action,'确认退回');
+  serviceForm(record,'退回原执行人',fields(),action,'确认退回');
  });
+}
+function transferButton(record) {
+ if(state.user.role!=='manager' || !record.review_owner || !['open','booked','review'].includes(record.status)) return '';
+ return '<button id="service-transfer">转交</button>';
+}
+function handoffAssignee(record) {
+ if(record.status==='closed') return '';
+ const review=record.status==='review';
+ const role=review?'review':'work';
+ const owner=review?record.review_owner:record.work_owner;
+ const transfer=record.history?.findLast(event=>event.kind==='transfer' && event.transfer_role===role);
+ return transfer && transfer.to_id===owner ? (review?'复验负责人':'返工负责人')+' · '+transfer.to_name : '';
+}
+function bindTransfer(record,flow) {
+ const button=modal.querySelector('#service-transfer');
+ if(!button) return;
+ button.onclick=async ()=>{
+  button.disabled=true;
+  try {
+   const options=await api('service-transfer-options?'+new URLSearchParams({flow,id:record.id}));
+   if(!button.isConnected || !modal.open) return;
+   if(options.revision!==record.history.at(-1).id){
+    modal.close(); await refresh(); notify('工单已更新，请重新打开后转交'); return;
+   }
+   const title=options.role==='work'?'转交返工':'转交复验';
+   const context=`<div class="handoff-context full"><strong>${esc(record.equipment)} · #${record.id}</strong><p>当前${options.role==='work'?'执行人':'检查人'} · ${esc(options.from_name)}</p></div>`;
+   modal.close();
+   if(!options.candidates.length){
+    showModal(title,context+'<p>暂无具备相应权限且符合本单分工的接手人。</p>'); return;
+   }
+   const counts=new Map();
+   for(const person of options.candidates) counts.set(person.name,(counts.get(person.name)||0)+1);
+   const choices=options.candidates.map(p=>`<option value="${esc(p.id)}">${esc(p.name)}${counts.get(p.name)>1?' · #'+esc(p.id):''}</option>`).join('');
+   formModal(title,context+`<label class="full">接手人<select required name="to_id"><option value="">请选择接手人</option>${choices}</select></label>`+
+    repairText('转交原因','reason'),'service_transfer',{id:record.id,flow,revision:options.revision});
+   modal.querySelector('[type=submit]').textContent='确认转交';
+  } catch(error){if(button.isConnected && modal.open) notify(error.message);}
+  finally {button.disabled=false;}
+ };
 }
 function inspectionPercent(count, total) {
  return total ? (100 * count / total).toFixed(1) + '%' : '—';
@@ -165,7 +233,7 @@ function equipmentExport(title,rows,renderDocument,year='') {
  preview.innerHTML=renderLanguage('zh');
  const english=document.createElement('template');
  english.innerHTML=renderLanguage('en');
- const fieldSelector='h2, strong, h3, dt, dd, th, td, p';
+ const fieldSelector='h2, strong, h3, dt, dd, th, td, p, .pm-outcome';
  const translations=english.content.querySelectorAll(fieldSelector);
  preview.querySelectorAll(fieldSelector).forEach((field,index)=>{
   const original=field.textContent;
@@ -249,7 +317,7 @@ async function repairsPage() {
    const filters=[[false,'进行中'],[true,'已关闭']].map(([value,label]) =>
     `<button data-closed="${value}" aria-pressed="${closed===value}">${label} · ${orders.filter(r=>(r.status==='closed')===value).length}</button>`).join('');
    list.innerHTML=equipmentToolbar('工单列表',filters,(state.user.role==='manager'?'<button id="service-rates">人员验收统计</button>':'')+yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
-    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`)).join('') || '<p class="empty">暂无工单</p>');
+    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by,handoffAssignee(r)],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`)).join('') || '<p class="empty">暂无工单</p>');
    enhanceLotPickers(list);
   }
   draw();
@@ -289,11 +357,12 @@ function repairFacts(r) {
 function repairDetail(r,rights) {
  const title='维修工单', details=repairFacts(r)+serviceHistory(r);
  const workLabel=r.review_owner?'登记返工':'登记维修';
- const submit = rights.repair && r.status==='open' && (!r.worker || r.worker===state.user.id), verify = mayReview(r,r.worker,rights.verify);
+ const submit = rights.repair && r.status==='open' && (!r.work_owner || r.work_owner===state.user.id), verify = mayReview(r,r.worker,rights.verify);
  showModal(title,details+'<div class="form-actions"><button id="print-repair">导出文档</button>'+
-  rejectButton(verify)+(submit || verify ? `<button class="primary" id="advance-repair">${submit?workLabel:'验收'}</button>` : '')+'</div>');
+  transferButton(r)+rejectButton(verify)+(submit || verify ? `<button class="primary" id="advance-repair">${submit?workLabel:'验收'}</button>` : '')+'</div>');
  modal.querySelector('#print-repair').onclick=()=>equipmentExport('维修工单 / Repair work order',[r],repairDocument);
  bindReject(r,'repair_reject');
+ bindTransfer(r,'repair');
  modal.querySelector('#advance-repair')?.addEventListener('click',()=>{
   modal.close();
   if (submit) serviceForm(r,workLabel,details+repairText('维修内容','work')+

@@ -11,7 +11,12 @@ function auditView(record, context) {
     const roles = { manager: '经理', employee: '普通员工', checker: '点货员' };
     let title = action, subject = '', rows = [], note = '';
     const add = (label, before, after) => { if (before !== after) rows.push([label, before, after]) };
-    if (action.startsWith('external_')) {
+    if (action === 'service_transfer') {
+        const flows = {repair:'维修工单', pm:'预防性维护', external:'第三方维护'};
+        title = d.transfer_role === 'work' ? '转交返工' : '转交复验';
+        subject = flows[d.flow] + ' #' + d.id;
+        rows.push([d.transfer_role === 'work' ? '执行人' : '检查人', d.from_name, d.to_name]);
+    } else if (action.startsWith('external_')) {
         title = {external_create:'创建第三方维护任务',external_book:'登记第三方预约',external_visit:'登记第三方到场完成',external_reject:'退回第三方维护记录',external_verify:'确认收报告并验收'}[action] || '第三方维护';
         subject = '第三方维护 #' + d.id;
         if (d.appointment) rows.push(['预约时间',d.previous_appointment || '未预约',d.appointment]);
