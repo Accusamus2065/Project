@@ -140,54 +140,90 @@ function inspectionPercent(count, total) {
  return total ? (100 * count / total).toFixed(1) + '%' : '—';
 }
 
-function inspectionSection(rows, external) {
- if (!rows.length) return '';
- const people = new Map();
- for (const row of rows) {
-  let person = people.get(row.id);
-  if (!person) {
-   person = {name:row.name, completed:0, first_passed:0, reworked:0};
-   people.set(row.id, person);
-  }
-  person.completed += row.completed;
-  person.first_passed += row.first_passed;
-  person.reworked += row.reworked;
+function inspectionTable(rows, byPerson) {
+ const flowNames={repair:'维修工单',pm:'预防性维护',external:'第三方维护'};
+ const counts=['completed','first_passed','reworked','total','rejected'];
+ function cells(r){
+  const passed=r.total-r.rejected;
+  return [r.completed,r.first_passed,inspectionPercent(r.first_passed,r.completed),r.reworked,
+   r.total,passed,r.rejected,inspectionPercent(passed,r.total),inspectionPercent(r.rejected,r.total)]
+   .map(value=>`<td>${value}</td>`).join('');
  }
- const personLabel = external ? '到场登记人' : '执行人';
- const title = external ? '第三方维护' : '维修工单与预防性维护';
- const flowNames = {repair:'维修工单', pm:'预防性维护', external:'第三方维护'};
- const summary = Array.from(people.values(), p => `<tr><th scope="row">${esc(p.name)}</th>
-  <td>${p.completed}</td><td><strong>${inspectionPercent(p.first_passed,p.completed)}</strong></td><td>${p.reworked}</td></tr>`).join('');
- const detail = rows.map(r => `<tr><th scope="row">${esc(r.name)}</th>${external ? '' : `<td>${flowNames[r.flow]}</td>`}
-  <td>${r.total-r.rejected}</td><td>${r.rejected}</td><td>${inspectionPercent(r.total-r.rejected,r.total)}</td>
-  <td>${inspectionPercent(r.rejected,r.total)}</td></tr>`).join('');
- return `<section class="inspection-section"><h3>${title}</h3>
-  ${external ? '<p>按到场登记人归集，现场工作可能由供应商完成。</p>' : ''}
-  <div class="table-wrap"><table aria-label="${title}按工单统计"><thead><tr><th>${personLabel}</th><th>完成单数</th>
-   <th>首次通过率</th><th>返工单数</th></tr></thead><tbody>${summary}</tbody></table></div>
-  <details><summary>逐次验收明细</summary><p>按验收发生年度计算，每次通过或退回均计一次，包含尚未结单的退回。</p>
-   <div class="table-wrap"><table aria-label="${title}逐次验收明细"><thead><tr><th>${personLabel}</th>${external ? '' : '<th>业务</th>'}
-   <th>通过次数</th><th>退回次数</th><th>逐次通过率</th><th>逐次不通过率</th></tr></thead><tbody>${detail}</tbody></table></div>
-  </details></section>`;
+ function group(items,label){
+  if(!items.length)return '';
+  const people=new Map();
+  for(const row of items){
+   if(!people.has(row.id))people.set(row.id,[]);
+   people.get(row.id).push(row);
+  }
+  let html=`<tbody><tr class="inspection-group"><th colspan="11" scope="rowgroup">${label}</th></tr>`;
+  for(const records of people.values()){
+   if(byPerson && records.length>1){
+    const totals=Object.fromEntries(counts.map(k=>[k,records.reduce((sum,r)=>sum+r[k],0)]));
+    html+=`<tr><th scope="row">${esc(records[0].name)}</th><td>维修工单＋预防性维护</td>${cells(totals)}</tr>`;
+   } else {
+    html+=records.map(r=>`<tr><th scope="row">${esc(r.name)}</th><td>${flowNames[r.flow]}</td>${cells(r)}</tr>`).join('');
+   }
+  }
+  return html+'</tbody>';
+ }
+ return `<div class="table-wrap inspection-table" tabindex="0" role="region" aria-label="人员验收统计表"><table aria-label="人员验收统计">
+  <thead><tr><th rowspan="2" scope="col">人员</th><th rowspan="2" scope="col">业务</th>
+   <th colspan="4">按工单统计</th><th colspan="5">按验收次数统计</th></tr>
+   <tr>${['完成单数','首次通过单数','首次通过率','返工单数','验收次数','通过次数','退回次数','通过率','不通过率'].map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead>
+  ${group(rows.filter(r=>r.flow!=='external'),'内部维修与维护 · 执行人')}
+  ${group(rows.filter(r=>r.flow==='external'),'第三方维护 · 到场登记人')}</table></div>`;
 }
 
-async function showRates(year) {
- showModal('人员验收统计',`<label>验收年度<input id="rates-year" type="number" autocomplete="off" min="2000" max="2199" value="${year}"></label><div id="rates-body" aria-live="polite"></div>`);
- const input=modal.querySelector('#rates-year'),body=modal.querySelector('#rates-body');
+async function showRates() {
+ equipmentPage('人员验收统计','','inspection-rates');
+ const panel=document.querySelector('#inspection-rates');
+ let year=Number(state.business_date.slice(0,4)), decade;
+ panel.innerHTML=`<header class="rates-heading"><h2>人员验收统计</h2><div class="equipment-filters" aria-label="统计方式"><button data-view="flow" aria-pressed="true">按业务</button><button data-view="person" aria-pressed="false">按人员汇总</button></div><div class="rates-filter"><span id="rates-label">验收年度</span>
+  <button id="rates-year" popovertarget="rates-picker" aria-labelledby="rates-label rates-year">${year} 年 ▾</button>
+  <div id="rates-picker" popover role="group" aria-label="选择验收年度"><div class="rates-pager">
+  <button data-step="-1" aria-label="前十年">‹</button><strong></strong><button data-step="1" aria-label="后十年">›</button>
+  </div><div class="rates-years"></div></div></div></header><div id="rates-body" aria-live="polite"></div>`;
+ const trigger=panel.querySelector('#rates-year'),picker=panel.querySelector('#rates-picker'),body=panel.querySelector('#rates-body');
+ function drawYears(){
+  picker.querySelector('strong').textContent=decade+' – '+(decade+9);
+  picker.querySelector('[data-step="-1"]').disabled=decade===2000;
+  picker.querySelector('[data-step="1"]').disabled=decade===2190;
+  picker.querySelector('.rates-years').innerHTML=Array.from({length:10},(_,i)=>`<button data-year="${decade+i}" aria-pressed="${decade+i===year}">${decade+i}</button>`).join('');
+ }
+ picker.addEventListener('beforetoggle',e=>{
+  if(e.newState==='open'){decade=year-year%10;drawYears();}
+ });
+ picker.onclick=e=>{
+  const button=e.target.closest('button');
+  if(!button)return;
+  if(button.dataset.step){decade+=10*Number(button.dataset.step);drawYears();return;}
+  year=Number(button.dataset.year);
+  trigger.textContent=year+' 年 ▾';
+  picker.hidePopover();trigger.focus();load();
+ };
+ let byPerson=false, currentRows=null;
+ function render(){
+  body.innerHTML=currentRows.length ? '<p>工单按结单年度统计，每张只算一次。验收按检查发生年度统计，每次通过或退回都算一次。</p>'+inspectionTable(currentRows,byPerson)
+   : '<p>该年度暂无验收记录</p>';
+ }
+ const modes=panel.querySelectorAll('[data-view]');
+ for(const mode of modes)mode.onclick=()=>{
+  byPerson=mode.dataset.view==='person';
+  for(const button of modes)button.setAttribute('aria-pressed',String(button===mode));
+  if(currentRows)render();
+ };
  async function load(){
-  const selected=input.value;
-  if(!selected || !input.checkValidity()){body.textContent='请输入有效年度';return;}
+  const selected=year;
+  currentRows=null;
   body.textContent='正在读取统计…';
   try {
    const rows=await api('service-rates?year='+selected);
-   if(input.value!==selected) return;
-   body.innerHTML=rows.length ? '<p>按多伦多时间的结单年度统计。首次通过率 = 首次验收即通过的单数 ÷ 完成单数。同一张单多次返工只计一单。统计始于逐次记录启用时。</p>'
-    +inspectionSection(rows.filter(r=>r.flow!=='external'),false)
-    +inspectionSection(rows.filter(r=>r.flow==='external'),true)
-    : '<p>该年度暂无验收记录</p>';
-  } catch(error){if(input.value===selected) body.textContent=error.message;}
+   if(year!==selected || !panel.isConnected) return;
+   currentRows=rows;render();
+  } catch(error){if(year===selected) body.textContent=error.message;}
  }
- input.onchange=load;await load();
+ await load();
 }
 
 function reportChoice(label,lang='zh') {
@@ -283,7 +319,7 @@ function equipmentTabs() {
  if (!(flags.repair || flags.verify)) return '';
  const counts = {maintenance:state.user.pm_pending,external:state.user.external_pending};
  return '<div class="equipment-tabs" aria-label="业务类型">'+
-  [['repairs','维修工单'],['maintenance','预防性维护'],['external','第三方维护'],...(state.user.role==='manager'?[['registry','设备管理']]:[])].map(([key,label])=>
+  [['repairs','维修工单'],['maintenance','预防性维护'],['external','第三方维护'],...(state.user.role==='manager'?[['registry','设备管理'],['rates','人员验收统计']]:[])].map(([key,label])=>
    `<button data-equipment-section="${key}" aria-pressed="${equipmentSection===key}">${label}${counts[key] ? ' · '+counts[key] : ''}</button>`).join('')+'</div>';
 }
 function bindEquipmentTabs() {
@@ -292,6 +328,7 @@ function bindEquipmentTabs() {
  });
 }
 async function repairsPage() {
+ if(equipmentSection==='rates' && state.user.role==='manager') return showRates();
  if(equipmentSection==='registry' && state.user.role==='manager') return equipmentRegistryPage();
  if (equipmentSection==='external' && (state.user.repair_permissions.repair || state.user.repair_permissions.verify)) return externalMaintenancePage();
  if (equipmentSection==='maintenance' && (state.user.repair_permissions.repair || state.user.repair_permissions.verify)) return maintenancePage();
@@ -316,14 +353,13 @@ async function repairsPage() {
    const rows = orders.filter(r => (r.status==='closed')===closed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([value,label]) =>
     `<button data-closed="${value}" aria-pressed="${closed===value}">${label} · ${orders.filter(r=>(r.status==='closed')===value).length}</button>`).join('');
-   list.innerHTML=equipmentToolbar('工单列表',filters,(state.user.role==='manager'?'<button id="service-rates">人员验收统计</button>':'')+yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
+   list.innerHTML=equipmentToolbar('工单列表',filters,yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
     (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by,handoffAssignee(r)],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`)).join('') || '<p class="empty">暂无工单</p>');
    enhanceLotPickers(list);
   }
   draw();
   list.onchange=e=>{if(e.target.id==='repair-year') selectedYear=e.target.value;};
   list.onclick = e => {
-   if(e.target.closest('#service-rates')) return showRates(selectedYear);
    if(e.target.closest('#repair-print-year')) return equipmentExport('年度维修记录 / Annual repair work orders',orders.filter(r=>yearOf(r)===selectedYear),repairDocument,selectedYear);
    const tab = e.target.closest('[data-closed]');
    if (tab) { closed=tab.dataset.closed==='true'; draw(); return; }

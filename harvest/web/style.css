@@ -2964,16 +2964,25 @@ input::placeholder, textarea::placeholder { font-weight:400; }
 .record-meta span { max-width:100%; }
 .record-meta span + span::before { content:'·'; margin-inline-end:.5em; }
 
-#modal:has(#rates-body) { width:min(760px,calc(100% - 24px)); }
-#rates-year { max-width:8rem; }
-#rates-body p { margin:10px 0 14px; color:var(--muted); font-size:.875rem; line-height:1.6; }
-.inspection-section { margin-top:20px; padding-top:16px; border-top:1px solid var(--border); }
-.inspection-section h3 { margin:0 0 12px; font-size:1rem; }
-.inspection-section tbody th { background:transparent; color:inherit; }
-.inspection-section td { font-variant-numeric:tabular-nums; }
-.inspection-section details { margin-top:12px; }
-.inspection-section summary { cursor:pointer; color:var(--muted); font-size:.875rem; }
-@media(max-width:600px) {
- .inspection-section td,.inspection-section th { padding:10px 6px; font-size:.8rem; }
- .inspection-section th[scope=row] { white-space:normal; overflow-wrap:anywhere; }
+.rates-heading,.rates-filter,.rates-pager { display:flex; align-items:center; }
+.rates-heading { gap:12px; justify-content:space-between; flex-wrap:wrap; }
+.rates-heading h2 { margin:0; font-size:1.05rem; }
+.rates-filter { gap:8px; font-size:.875rem; }
+#rates-year { anchor-name:--rates-trigger; min-height:36px; padding:4px 10px; font-variant-numeric:tabular-nums; }
+#rates-picker { width:min(248px,calc(100vw - 24px)); padding:12px; border:1px solid var(--border); border-radius:10px; color:inherit; box-shadow:0 6px 24px #21362924; }
+@supports (position-area:bottom span-left) {
+ #rates-picker { position-anchor:--rates-trigger; position-area:bottom span-left; inset:auto; margin:5px 0 0 auto; position-try-fallbacks:flip-block; }
 }
+.rates-pager { justify-content:space-between; margin-bottom:8px; }
+.rates-pager button,.rates-years button { min-height:34px; padding:4px 8px; border:0; }
+.rates-pager button { font-size:1.1rem; }
+.rates-years { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:4px; }
+.rates-years button[aria-pressed=true] { color:white; background:var(--green); }
+#rates-body p { margin:10px 0 14px; color:var(--muted); font-size:.875rem; line-height:1.6; }
+.inspection-table { max-width:100%; overflow-x:auto; }
+.inspection-table table { width:100%; font-size:.875rem; }
+.inspection-table th,.inspection-table td { padding:9px 10px; white-space:nowrap; }
+.inspection-table thead th,.inspection-table td { text-align:center; }
+.inspection-table tbody th { text-align:left; }
+.inspection-table td { font-variant-numeric:tabular-nums; }
+.inspection-table .inspection-group th { background:#edf3ee; color:#385646; }
