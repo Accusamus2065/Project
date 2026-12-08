@@ -323,6 +323,7 @@ function equipmentTabs() {
    `<button data-equipment-section="${key}" aria-pressed="${equipmentSection===key}">${label}${counts[key] ? ' · '+counts[key] : ''}</button>`).join('')+'</div>';
 }
 function bindEquipmentTabs() {
+ revealTab(document.querySelector('.equipment-tabs [aria-pressed="true"]'));
  document.querySelectorAll('[data-equipment-section]').forEach(b=>b.onclick=()=>{
   equipmentSection=b.dataset.equipmentSection; repairsPage();
  });

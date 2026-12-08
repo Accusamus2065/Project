@@ -2986,3 +2986,109 @@ input::placeholder, textarea::placeholder { font-weight:400; }
 .inspection-table tbody th { text-align:left; }
 .inspection-table td { font-variant-numeric:tabular-nums; }
 .inspection-table .inspection-group th { background:#edf3ee; color:#385646; }
+
+@media screen {
+    /* Screen finishes for the shared workspace and sign-in form. */
+    :root {
+        --green: #226245;
+        --muted: #586c61;
+        --border: #dbe3dc;
+        --forest: #183f32;
+        --surface-shadow: 0 1px 3px #193b2910, 0 8px 24px -14px #193b2930;
+        background: #f3f5ef;
+        color: #213a2e;
+    }
+
+    .workspace {
+        background: linear-gradient(155deg, #eaf0e6, transparent 32rem), #f5f6f1;
+    }
+
+    .sidebar {
+        color: #f3f7ed;
+        background: linear-gradient(157deg, #224e3c, #163a30 78%);
+        border-color: #153b2e;
+    }
+
+    .sidebar .brand { color: #fff9ea; }
+    .sidebar .brand img {
+        border-radius: 50%;
+        background: #f7f1df;
+        padding: 3px;
+    }
+
+    .sidebar .brand small, .navlabel, .identity small { color: #c2d3c6; }
+    .sidebar-bottom { background: transparent; border-color: #ffffff29; }
+    .sidebar .avatar { background: #e2ecdb; color: #204c36; }
+    .nav button { color: #e3ede3; border-radius: 10px; }
+    .nav button.active {
+        color: #193c2d;
+        background: #eff2df;
+        box-shadow: inset 3px 0 #ceac68;
+    }
+
+    .topbar { background: #fafbf7; }
+    .heading h1, .equipment-heading h1, .login-box h1 { color: var(--forest); }
+    .heading h1, .equipment-heading h1 { letter-spacing: -.035em; }
+    .eyebrow { color: #76623b; }
+
+    .card, .stat, .equipment-card {
+        min-width: 0;
+        border-radius: 16px;
+        box-shadow: var(--surface-shadow);
+    }
+    .stat strong { color: var(--forest); font-variant-numeric: tabular-nums; }
+    .summary { background: linear-gradient(145deg, #285a42, #173c32 80%); }
+    .step { background: #e8efe2; color: #365e43; }
+
+    button:focus-visible, a:focus-visible, summary:focus-visible {
+        outline: 2px solid #9a742e;
+        outline-offset: 2px;
+    }
+    dialog { border-radius: 18px; }
+    dialog::backdrop { background: #102c2394; }
+
+    .login {
+        background: #f5f6ef;
+        min-height: 100svh;
+    }
+    .login-aside {
+        /* Fine concentric lines echo the gills of the mushroom in the brand mark. */
+        background:
+            repeating-radial-gradient(ellipse at 110% 105%, transparent 0 20px, #32604512 21px 22px, transparent 23px 31px),
+            linear-gradient(135deg, #f6f0de, #dce6cf);
+        border-color: #ced8c9;
+    }
+    .login-aside h1 { color: #204b32; font-weight: 650; }
+    .login-rule { border-color: #899b7766; color: #4a6048; }
+    .login-box {
+        max-width: 440px;
+        padding: clamp(24px, 3.4vw, 48px);
+        border: 1px solid var(--border);
+        border-radius: 22px;
+        background: #fff;
+        box-shadow: 0 16px 54px -26px #304f3840;
+    }
+    .login-box input { background: #fbfcf9; }
+    .login-box .primary { border-radius: 10px; }
+    .login-box .muted { line-height: 1.65; }
+
+    @media (hover: hover) {
+        .nav button:not(.active):hover { color: white; background: #ffffff16; }
+    }
+    @media (max-width: 700px) {
+        .login-main { padding: 22px 14px; }
+        .login-box { padding: 24px 20px; border-radius: 16px; }
+        .nav button.active { box-shadow: inset 0 -2px #ceac68; }
+        .card, .equipment-card, .stat { border-radius: 12px; }
+    }
+    @media (prefers-reduced-motion: no-preference) {
+        button, input, select, textarea {
+            transition: background-color 150ms ease, border-color 150ms ease, box-shadow 150ms ease;
+        }
+        .login-box, dialog[open] { animation: workspace-appear 180ms ease-out; }
+        @keyframes workspace-appear {
+            from { opacity: .4; transform: translateY(5px); }
+            to { opacity: 1; transform: translateY(0); }
+        }
+    }
+}

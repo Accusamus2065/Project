@@ -55,10 +55,21 @@ function navIcon(id) {
     const paths = { repairs:'<path d="m4 20 8-8a6 6 0 0 1 7-8l-4 4 2 2 4-4a6 6 0 0 1-7 8l-8 8z"/>', purchases:'<path d="M3 4h2l2 12h12l2-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>', batchSearch: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>', entry: '<path d="M12 5v14M5 12h14"/>', overview: '<path d="M4 19V5M4 19h16M9 15v-4M14 15V7M19 15v-7"/>', inventory: '<path d="m3 7 9-4 9 4v10l-9 4-9-4Z M3 7l9 4 9-4M12 11v10"/>', lots: '<path d="M3 11V4h7l11 11-7 7Z"/><circle cx="7.5" cy="8" r="1"/>', users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 4v2"/>', exports: '<path d="M12 3v15m-6-6 6 6 6-6M5 21h14"/>', backups: '<path d="m12 3 8 3v6c0 5-8 9-8 9S4 17 4 12V6Z"/><path d="m8 12 3 3 5-6"/>', audit: '<path d="M7 3h10v4H7zM7 5H4v16h16V5h-3M8 12h8M8 16h6"/>' };
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[id]}</svg>`;
 }
+// Reveal the current tab within its own strip without moving the page or keyboard focus.
+function revealTab(tab) {
+    if (!tab) return;
+    const strip = tab.parentElement;
+    if (strip.scrollWidth <= strip.clientWidth) return;
+    const item = tab.getBoundingClientRect();
+    const bounds = strip.getBoundingClientRect();
+    if (item.right > bounds.right) strip.scrollLeft += item.right - bounds.right;
+    else if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left;
+}
 function render() {
     const menuOffset=app.querySelector('.nav')?.scrollTop || 0;
     if (!state) return login(); const manager = state.user.role === 'manager', checker = state.user.role === 'checker', employeePages = state.user.can_count ? ['entry', 'overview', 'inventory'] : ['entry', 'overview']; if (['apply','manage'].includes(state.user.purchase_level)) employeePages.push('purchases'); if (Object.values(state.user.repair_permissions || {}).some(Boolean)) employeePages.push('repairs'); if (checker) page = 'inventory'; else if (!manager && !employeePages.includes(page)) page = 'entry'; app.innerHTML = `<div class="app"><aside class="sidebar"><div class="brand"><img src="/nebo-logo.webp" alt="NEBO Mushrooms"><div>NEBO<small>MUSHROOMS</small></div></div><div class="navlabel">工作空间</div><nav class="nav">${navItems.filter(([id]) => manager || (checker ? id === 'inventory' : employeePages.includes(id))).map(([id, icon, label]) => `<button data-page="${id}" class="${page === id ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${navIcon(id)}</span>${id === 'entry' && draft?.version ? '修改工作记录' : !manager && id === 'overview' ? '我的记录' : label}${id==='repairs' && state.user.repair_pending ? '<span class="repair-count" aria-label="我的待办">'+state.user.repair_pending+'</span>' : ''}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="identity"><span class="avatar" role="img" aria-label="${esc(state.user.name)}" title="${esc(state.user.name)}">${esc(Array.from(state.user.name.trim())[0]?.toLocaleUpperCase() || '用')}</span><div><strong>${esc(state.user.name)}</strong><small>${manager ? '经理' : checker ? '点货员' : '员工'} · 已登录</small><small class="identity-account">账号：${esc(state.user.username)}</small></div></div></div></aside><div class="workspace"><header class="topbar"><span>生产管理 &nbsp; / &nbsp; ${esc(page === 'entry' && draft?.version ? '修改工作记录' : navItems.find(n => n[0] === page)?.[2])}</span><div class="toolbar"><button class="quiet" id="logout">退出登录</button></div></header><main class="content" id="content"></main></div></div>`;
     if(menuOffset) app.querySelector('.nav').scrollTop=menuOffset;
+    revealTab(app.querySelector('.nav .active'));
     document.querySelectorAll('[data-page]').forEach(b => b.onclick = () => { captureDraft(); page = b.dataset.page; render() }); document.querySelector('#logout').onclick = async () => { try { await api('logout', {}); state = null; draft = null; dayDrafts.clear(); dateRequest++; login() } catch (e) { notify(e.message) } };
     ({ repairs: repairsPage, purchases: purchasesPage, entry: entry, overview: overview, inventory: inventory, lots: lots, users: users, exports: monthlyExports, batchSearch: batchSearch, backups: backups, audit: audit })[page]();
     bindDate();
