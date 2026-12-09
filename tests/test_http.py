@@ -1,3 +1,4 @@
+import base64
 import datetime as dt
 import http.client
 import json
@@ -74,6 +75,43 @@ class HTTPWorkflow(unittest.TestCase):
             else:
                 status, _, _ = self.request('/api/intake_count', {'date':dt.date.today().isoformat(),'product_id':1,'actual':0}, employee, csrf)
                 self.assertEqual(status, 400)
+
+    def test_large_photo_at_repair_creation(self):
+        import struct
+        import zlib
+
+        # A 400x400 grayscale PNG, stored uncompressed to cross the ordinary JSON limit.
+        def chunk(kind, data):
+            return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+        header = struct.pack('>2I5B', 400, 400, 8, 0, 0, 0, 0)
+        rows = (bytes([0]) + bytes([128]) * 400) * 400
+        image = b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(rows, 0)) + chunk(b'IEND', b'')
+
+        boss, token = self.login('boss')
+        for name, access in [('photo_reporter', {'repair_create_access': 1}), ('photo_tech', {'repair_work_access': 1})]:
+            profile = dict(username=name, name=name, role='employee', rate=0, password='TestPassword123!', **access)
+            self.assertEqual(self.request('/api/user', profile, boss, token)[0], 200)
+        status, raw, _ = self.request('/api/pm_equipment', {'name':'Photo test', 'category':'Pump'}, boss, token)
+        self.assertEqual(status, 200)
+        order = dict(equipment_id=json.loads(raw)['id'], location='QA', issue='Seal leak',
+                     photo=base64.b64encode(image).decode('ascii'))
+        reporter, csrf = self.login('photo_reporter')
+        tech, tech_csrf = self.login('photo_tech')
+        self.assertEqual(self.request('/api/repair_create', order, tech, tech_csrf)[0], 403)
+        self.assertEqual(self.request('/api/repair_create', order, reporter)[0], 403)
+        status, raw, _ = self.request('/api/repair_create', order, reporter, csrf)
+        self.assertEqual(status, 200)
+        order_id = json.loads(raw)['id']
+        status, raw, _ = self.request('/api/repairs', cookie=tech)
+        self.assertEqual(status, 200)
+        record = next(o for o in json.loads(raw)['orders'] if o['id'] == order_id)
+        photo = '/api/service-photo?id=' + str(record['history'][0]['photo_id'])
+        for viewer in (reporter, tech):
+            status, content, headers = self.request(photo, cookie=viewer)
+            self.assertEqual((status, headers['Content-Type'], content), (200, 'image/png', image))
+        self.assertEqual(self.request(photo)[0], 401)
+        unrelated, _ = self.login('worker')
+        self.assertEqual(self.request(photo, cookie=unrelated)[0], 400)
 
     def test_home_screen_manifest(self):
         status, raw, headers = self.request('/manifest.webmanifest')

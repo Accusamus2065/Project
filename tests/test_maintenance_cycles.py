@@ -367,13 +367,13 @@ class MaintenanceCycles(unittest.TestCase):
 
     def test_evidence_is_tied_to_each_decision_and_rates_count_inspections(self):
         self.act("manager","pm_equipment",name="Sink",category="设备")
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWO8AAAAASUVORK5CYII="
         oid = self.act("manager", "repair_create", equipment="Sink", location="Packing",
-                       issue="Joint leak")["id"]
+                       issue="Joint leak", photo=png)["id"]
         work = dict(id=oid, work="Replace seal", cause="Wear", prevention="Inspect monthly")
         with self.assertRaises(core.RuleError):
             self.act("worker", "repair_submit", photo="not an image", **work)
         self.assertEqual(self.listed(repairs)["orders"][0]["status"], "open")
-        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWO8AAAAASUVORK5CYII="
         self.act("worker", "repair_submit", photo=png, **work)
         first_revision = self.listed(repairs)["orders"][0]["history"][-1]["id"]
         self.act("inspector", "repair_reject", id=oid, revision=first_revision, reason="Leak", photo=png)
@@ -383,9 +383,10 @@ class MaintenanceCycles(unittest.TestCase):
         self.act("inspector", "repair_verify", id=oid)
         record = self.listed(repairs)["orders"][0]
         evidence = [h["photo_id"] for h in record["history"]]
-        self.assertEqual(evidence[:2], [h["id"] for h in record["history"][:2]])
-        self.assertEqual(evidence[2:], [None, None])
-        for photo_id in evidence[:2]:
+        self.assertEqual(record["history"][0]["kind"], "request")
+        self.assertEqual(evidence[:3], [h["id"] for h in record["history"][:3]])
+        self.assertEqual(evidence[3:], [None, None])
+        for photo_id in evidence[:3]:
             self.assertEqual(service_history.photo(self.db, self.user("inspector"), photo_id),
                              (base64.b64decode(png), "image/png"))
         self.db.execute("UPDATE users SET repair_work_access=0,repair_create_access=1 WHERE username='coworker'")

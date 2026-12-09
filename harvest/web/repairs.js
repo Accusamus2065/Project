@@ -31,10 +31,14 @@ function mayReview(record,worker,allowed) {
   !record.history?.some(event=>event.kind==='submit' && event.actor===state.user.id) &&
   (!record.review_owner || record.review_owner===state.user.id);
 }
+function equipmentStatusTone(record) {
+ if(lastServiceAction(record)?.kind==='reject') return 'needs-rework';
+ return record.status==='review'?'awaiting-review':record.status==='closed'?'work-closed':'pm-current';
+}
 function serviceHistory(record,lang='zh') {
  if(!record.history?.length) return '';
  const text=label=>reportChoice(label,lang);
- const labels={submit:'提交验收 / Submitted',reject:'退回返工 / Returned for rework',pass:'验收通过 / Accepted'};
+ const labels={request:'报修现场照片 / Issue photo',submit:'提交验收 / Submitted',reject:'退回返工 / Returned for rework',pass:'验收通过 / Accepted'};
  let returned=false;
  return '<section class="service-history full"><h3>'+text('执行与验收记录 / Work and inspection history')+'</h3>'+
   record.history.map(h=>{
@@ -66,11 +70,13 @@ function serviceHistory(record,lang='zh') {
   }).join('')+'</section>';
 }
 async function prepareServicePhoto(values) {
- const file=values.photo;
+ const file=values.camera?.size ? values.camera : values.photo;
+ delete values.camera;
  delete values.photo;
  if(!file?.size) return values;
- if(!['image/jpeg','image/png'].includes(file.type)) throw Error('请选择 JPG 或 PNG 照片');
- const bitmap=await createImageBitmap(file);
+ let bitmap;
+ try {bitmap=await createImageBitmap(file);}
+ catch {throw Error('无法读取照片，请选择 JPG 或 PNG 格式');}
  try {
   const scale=Math.min(1,1600/Math.max(bitmap.width,bitmap.height));
   const canvas=document.createElement('canvas');
@@ -83,9 +89,21 @@ async function prepareServicePhoto(values) {
   return values;
  } finally {bitmap.close();}
 }
+function servicePhotoInput(label='照片凭证') {
+ return `<fieldset class="full service-photo-field"><legend>${label}（选填）</legend>
+  <label>选择照片<input type="file" name="photo" accept="image/jpeg,image/png"></label>
+  <label class="photo-camera">拍照<input type="file" name="camera" accept="image/*" capture="environment"></label></fieldset>`;
+}
+function bindPhotoInputs() {
+ const form=modal.querySelector('form');
+ for(const name of ['photo','camera']) form.elements[name].onchange=()=>{
+  if(form.elements[name].files.length) form.elements[name==='camera'?'photo':'camera'].value='';
+ };
+}
 function serviceForm(record,title,fields,action,button) {
- const upload='<label class="full">照片凭证（选填）<input type="file" name="photo" accept="image/jpeg,image/png"></label>';
+ const upload=servicePhotoInput();
  formModal(title,fields+upload,action,{id:record.id,revision:record.history?.at(-1)?.id || 0},prepareServicePhoto);
+ bindPhotoInputs();
  modal.querySelector('[type=submit]').textContent=button;
 }
 function rejectButton(allowed) {
@@ -140,8 +158,9 @@ function inspectionPercent(count, total) {
  return total ? (100 * count / total).toFixed(1) + '%' : '—';
 }
 
-function inspectionTable(rows, byPerson) {
- const flowNames={repair:'维修工单',pm:'预防性维护',external:'第三方维护'};
+function inspectionTable(rows, byPerson,lang='zh') {
+ const label=value=>reportChoice(value,lang);
+ const flowNames={repair:'维修工单 / Repair',pm:'预防性维护 / Preventive maintenance',external:'第三方维护 / External service'};
  const counts=['completed','first_passed','reworked','total','rejected'];
  function cells(r){
   const passed=r.total-r.rejected;
@@ -160,19 +179,19 @@ function inspectionTable(rows, byPerson) {
   for(const records of people.values()){
    if(byPerson && records.length>1){
     const totals=Object.fromEntries(counts.map(k=>[k,records.reduce((sum,r)=>sum+r[k],0)]));
-    html+=`<tr><th scope="row">${esc(records[0].name)}</th><td>维修工单＋预防性维护</td>${cells(totals)}</tr>`;
+    html+=`<tr><th scope="row">${esc(records[0].name)}</th><td>${reportChoice('维修工单＋预防性维护 / Repair and preventive maintenance',lang)}</td>${cells(totals)}</tr>`;
    } else {
-    html+=records.map(r=>`<tr><th scope="row">${esc(r.name)}</th><td>${flowNames[r.flow]}</td>${cells(r)}</tr>`).join('');
+    html+=records.map(r=>`<tr><th scope="row">${esc(r.name)}</th><td>${reportChoice(flowNames[r.flow],lang)}</td>${cells(r)}</tr>`).join('');
    }
   }
   return html+'</tbody>';
  }
  return `<div class="table-wrap inspection-table" tabindex="0" role="region" aria-label="人员验收统计表"><table aria-label="人员验收统计">
-  <thead><tr><th rowspan="2" scope="col">人员</th><th rowspan="2" scope="col">业务</th>
-   <th colspan="4">按工单统计</th><th colspan="5">按验收次数统计</th></tr>
-   <tr>${['完成单数','首次通过单数','首次通过率','返工单数','验收次数','通过次数','退回次数','通过率','不通过率'].map(h=>`<th scope="col">${h}</th>`).join('')}</tr></thead>
-  ${group(rows.filter(r=>r.flow!=='external'),'内部维修与维护 · 执行人')}
-  ${group(rows.filter(r=>r.flow==='external'),'第三方维护 · 到场登记人')}</table></div>`;
+  <thead><tr><th rowspan="2" scope="col">${label('人员 / Person')}</th><th rowspan="2" scope="col">${label('业务 / Service')}</th>
+   <th colspan="4">${label('按工单统计 / Work orders')}</th><th colspan="5">${label('按验收次数统计 / Inspections')}</th></tr>
+   <tr>${['完成单数 / Closed','首次通过单数 / First passes','首次通过率 / First-pass rate','返工单数 / Reworked','验收次数 / Inspections','通过次数 / Passed','退回次数 / Returned','通过率 / Pass rate','不通过率 / Rejection rate'].map(h=>`<th scope="col">${label(h)}</th>`).join('')}</tr></thead>
+  ${group(rows.filter(r=>r.flow!=='external'),label('内部维修与维护 · 执行人 / Internal work · Performer'))}
+  ${group(rows.filter(r=>r.flow==='external'),label('第三方维护 · 到场登记人 / External service · Visit recorded by'))}</table></div>`;
 }
 
 async function showRates() {
@@ -203,7 +222,14 @@ async function showRates() {
   picker.hidePopover();trigger.focus();load();
  };
  let byPerson=false, currentRows=null;
+ const exportButton=document.createElement('button');
+ exportButton.textContent='导出统计';
+ panel.querySelector('.rates-heading').append(exportButton);
+ exportButton.onclick=()=>equipmentExport('人员验收统计 / Staff inspection statistics',currentRows,
+  (rows,lang,title)=>`<article class="report-paper inspection-paper">${reportHeader(title,reportChoice(byPerson?'按人员汇总 / By person':'按业务 / By service',lang))}
+   <p>${reportChoice('工单按结单年度统计。每次验收按检查年度计入。 / Orders are counted by closure year. Each inspection is counted in the year it occurred.',lang)}</p>${inspectionTable(rows,byPerson,lang)}</article>`,year,true);
  function render(){
+  exportButton.disabled=false;
   body.innerHTML=currentRows.length ? '<p>工单按结单年度统计，每张只算一次。验收按检查发生年度统计，每次通过或退回都算一次。</p>'+inspectionTable(currentRows,byPerson)
    : '<p>该年度暂无验收记录</p>';
  }
@@ -215,7 +241,7 @@ async function showRates() {
  };
  async function load(){
   const selected=year;
-  currentRows=null;
+  currentRows=null;exportButton.disabled=true;
   body.textContent='正在读取统计…';
   try {
    const rows=await api('service-rates?year='+selected);
@@ -250,22 +276,29 @@ function workOrderDocument(rows,lang,title,sections) {
  }).join('');
 }
 
-function equipmentExport(title,rows,renderDocument,year='') {
- showModal('导出文档','<div class="document-tools"><label>文档语言<select id="export-language"><option value="zh">中文</option><option value="en">英文</option></select></label><button id="export-print" class="primary">打印或保存为 PDF</button></div><section id="equipment-document"></section>');
+function equipmentTableExport(title,rows,columns,meta='') {
+ equipmentExport(title,rows,(items,lang,name)=>{
+  const headers=columns.map(([heading])=>`<th scope="col">${esc(reportChoice(heading,lang))}</th>`).join('');
+  const body=items.map(item=>'<tr>'+columns.map(([,value])=>
+   `<td>${esc(value(item,lang) ?? '')}</td>`).join('')+'</tr>').join('');
+  return `<article class="report-paper">${reportHeader(name,meta)}<table class="schedule-grid"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></article>`;
+ });
+}
+function equipmentExport(title,rows,renderDocument,year='',landscape=false) {
+ showModal('导出文档','<div class="document-tools"><label>文档语言<select id="export-language"><option value="both">中英对照</option><option value="zh">中文</option><option value="en">英文</option></select></label><button id="export-print" class="primary">打印或保存为 PDF</button></div><section id="equipment-document"></section>');
  const preview=modal.querySelector('#equipment-document');
  const language=modal.querySelector('#export-language');
  const schedulePrint=document.querySelector('#schedule-print-style');
- if(renderDocument===pmDocument){
+ if(renderDocument===pmDocument || landscape){
   schedulePrint.media='print';
   modal.addEventListener('close',()=>{schedulePrint.media='not all';},{once:true});
  }
  function renderLanguage(lang) {
   const name=(year?year+' ':'')+reportChoice(title,lang);
   return rows.length ? renderDocument(rows,lang,name,year)
-   : `<article class="report-paper">${reportHeader(name,year)}<p>${lang==='en'?'No records for this year.':'该年度暂无记录'}</p></article>`;
+   : `<article class="report-paper">${reportHeader(name,year)}<p>${lang==='en'?'No records.':'暂无记录'}</p></article>`;
  }
- // Both translations occupy the same grid cell. Its tallest text determines the
- // row height at the current screen or print width, including wrapped notes.
+ // Align translated fields so the language selector can show either language or both.
  preview.innerHTML=renderLanguage('zh');
  const english=document.createElement('template');
  english.innerHTML=renderLanguage('en');
@@ -285,8 +318,11 @@ function equipmentExport(title,rows,renderDocument,year='') {
   }
   field.replaceChildren(pair);
  });
- preview.lang=language.value;
- language.onchange=()=>{preview.lang=language.value;};
+ function displayLanguage(){
+  preview.lang=language.value==='both'?'zh':language.value;
+  preview.dataset.language=language.value;
+ }
+ language.onchange=displayLanguage;displayLanguage();
  const printButton=modal.querySelector('#export-print');
  printButton.onclick=async ()=>{
   printButton.disabled=true;
@@ -298,13 +334,14 @@ function equipmentExport(title,rows,renderDocument,year='') {
  };
 }
 
+const equipmentIcons = {repairs:'repairs',maintenance:'maintenance',external:'external',registry:'inventory',rates:'overview'};
 function equipmentPage(title,action,id) {
- content(`<div class="equipment-page"><header class="equipment-heading"><h1>维护和维修</h1>${action}</header>${equipmentTabs()}<section class="equipment-card" aria-label="${title}" id="${id}" aria-live="polite">正在读取记录…</section></div>`);
+ content(`<div class="equipment-page"><div class="equipment-banner"><header class="equipment-heading"><div class="equipment-page-title"><span class="equipment-symbol">${navIcon(equipmentIcons[equipmentSection])}</span><h1>${esc(title)}</h1></div>${action}</header>${equipmentTabs()}</div><section class="equipment-card" aria-label="${title}" id="${id}" aria-live="polite">正在读取记录…</section></div>`);
  bindEquipmentTabs();
 }
 function equipmentRecord(name,description,metadata,status,action,tone='') {
- return `<article class="equipment-record"><div><header><h3>${esc(name)}</h3><span class="badge ${tone}">${esc(status)}</span></header>
-  ${description?`<p>${esc(description)}</p>`:''}<small class="record-meta">${metadata.filter(Boolean).map(v=>`<span>${esc(v)}</span>`).join('')}</small></div>${action}</article>`;
+ return `<article class="equipment-record"><div><header><h3>${esc(name)}</h3></header>
+  ${description?`<p>${esc(description)}</p>`:''}<small class="record-meta">${metadata.filter(Boolean).map(v=>`<span>${esc(v)}</span>`).join('')}</small></div><span class="badge ${tone}">${esc(status)}</span>${action}</article>`;
 }
 function equipmentToolbar(title,filters,tools='') {
  return `<header class="equipment-toolbar"><div class="equipment-list-controls"><h2>${title}</h2><div class="equipment-filters">${filters}</div></div><div class="equipment-tools">${tools}</div></header>`;
@@ -320,7 +357,7 @@ function equipmentTabs() {
  const counts = {maintenance:state.user.pm_pending,external:state.user.external_pending};
  return '<div class="equipment-tabs" aria-label="业务类型">'+
   [['repairs','维修工单'],['maintenance','预防性维护'],['external','第三方维护'],...(state.user.role==='manager'?[['registry','设备管理'],['rates','人员验收统计']]:[])].map(([key,label])=>
-   `<button data-equipment-section="${key}" aria-pressed="${equipmentSection===key}">${label}${counts[key] ? ' · '+counts[key] : ''}</button>`).join('')+'</div>';
+   `<button data-equipment-section="${key}" aria-pressed="${equipmentSection===key}">${navIcon(equipmentIcons[key])}${label}${counts[key] ? `<span class="equipment-tab-count">${counts[key]}</span>` : ''}</button>`).join('')+'</div>';
 }
 function bindEquipmentTabs() {
  revealTab(document.querySelector('.equipment-tabs [aria-pressed="true"]'));
@@ -338,10 +375,14 @@ async function repairsPage() {
  const create = rights.create ? '<button class="primary" id="new-repair">＋ 报修</button>' : '';
  equipmentPage('维修工单',create,'repair-list');
  const list = document.querySelector('#repair-list');
- document.querySelector('#new-repair')?.addEventListener('click', event => chooseEquipment(event.currentTarget, rows=>repairForm('报修',
+ document.querySelector('#new-repair')?.addEventListener('click', event => chooseEquipment(event.currentTarget, rows=>{
+  formModal('报修',
   equipmentSelect(rows) +
   field('地点','location','','text','maxlength="200"') +
-  repairText('问题描述','issue'),'repair_create','提交工单')));
+  repairText('问题描述','issue')+servicePhotoInput('问题现场照片'),'repair_create',{},prepareServicePhoto);
+  bindPhotoInputs();
+  modal.querySelector('[type=submit]').textContent='提交工单';
+ }));
  try {
   const {orders,permissions} = await api('repairs');
   if (!list.isConnected) return;
@@ -355,7 +396,7 @@ async function repairsPage() {
    const filters=[[false,'进行中'],[true,'已关闭']].map(([value,label]) =>
     `<button data-closed="${value}" aria-pressed="${closed===value}">${label} · ${orders.filter(r=>(r.status==='closed')===value).length}</button>`).join('');
    list.innerHTML=equipmentToolbar('工单列表',filters,yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
-    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by,handoffAssignee(r)],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`)).join('') || '<p class="empty">暂无工单</p>');
+    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by,handoffAssignee(r)],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`,equipmentStatusTone(r))).join('') || '<p class="empty">暂无工单</p>');
    enhanceLotPickers(list);
   }
   draw();

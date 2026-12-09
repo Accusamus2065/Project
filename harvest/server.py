@@ -331,11 +331,15 @@ class Handler(BaseHTTPRequestHandler):
                             self.headers.get("X-CSRF-Token",""),session["csrf"]):
                         return self.send(403, {"error":"无权上传采购凭证"})
                 limit = purchasing.CLOSE_BODY_LIMIT
-            transition = service_history.ACTIONS.get(self.path.removeprefix("/api/"))
-            if transition and length>limit:
+            action = self.path.removeprefix("/api/")
+            transition = service_history.ACTIONS.get(action)
+            photo_permission = "create" if action == "repair_create" else None
+            if transition:
+                photo_permission = "repair" if transition[1] == "submit" else "verify"
+            if photo_permission and length > limit:
                 with closing(core.connect(self.server.database)) as db:
                     user, session = self.session(db)
-                    if not user or not secrets.compare_digest(self.headers.get("X-CSRF-Token",""),session["csrf"]) or not repairs.permissions(db,user)["repair" if transition[1]=="submit" else "verify"]:
+                    if not user or not secrets.compare_digest(self.headers.get("X-CSRF-Token",""),session["csrf"]) or not repairs.permissions(db,user)[photo_permission]:
                         return self.send(403,{"error":"无权上传维护照片"})
                 limit = 4*((service_history.PHOTO_LIMIT+2)//3)+100000
             if not 0 < length <= limit:

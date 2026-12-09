@@ -78,7 +78,7 @@ async function externalMaintenancePage() {
    const rows=orders.filter(o=>(o.status==='closed')===externalClosed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([closed,label])=>`<button data-external-filter="${closed}" aria-pressed="${closed===externalClosed}">${label} · ${orders.filter(o=>(o.status==='closed')===closed).length}</button>`).join('');
    panel.innerHTML=equipmentToolbar('服务任务',filters,yearTools('external-year',years,selectedYear,'<button id="external-print-year">导出年度记录</button>'))+
-    (rows.map(o=>equipmentRecord(o.equipment,o.appointment?'预约 · '+o.appointment.replace('T',' '):'',['预约提醒 '+o.remind_on,handoffAssignee(o)],o.status==='planned' && o.remind_on<today?'预约逾期':reviewStatus(o,externalStages),`<button data-external-order="${o.id}">查看</button>`)).join('') || '<p class="empty">暂无任务</p>');
+    (rows.map(o=>equipmentRecord(o.equipment,o.appointment?'预约 · '+o.appointment.replace('T',' '):'',['预约提醒 '+o.remind_on,handoffAssignee(o)],o.status==='planned' && o.remind_on<today?'预约逾期':reviewStatus(o,externalStages),`<button data-external-order="${o.id}">查看</button>`,o.status==='planned' && o.remind_on<today?'pm-late':equipmentStatusTone(o))).join('') || '<p class="empty">暂无任务</p>');
    enhanceLotPickers(panel);
   }
   panel.onclick=e=>{

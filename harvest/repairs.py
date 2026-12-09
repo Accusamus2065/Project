@@ -1,6 +1,6 @@
 """Repair work orders and their two-stage sign-off."""
 import datetime as dt
-from . import service_history
+from . import service_history, service_photos
 from . import core
 
 ACCESS = {"create": "repair_create_access", "repair": "repair_work_access", "verify": "repair_verify_access"}
@@ -58,8 +58,13 @@ def mutate(db, user, action, data):
         equipment_id,equipment = select_equipment(db,data)
         location = core.text(data.get("location"), "地点", 200)
         issue = core.text(data.get("issue"), "问题描述", 1500)
+        photo = service_history.decode_photo(data.get("photo"))
         order_id = db.execute("""INSERT INTO repairs(equipment_id,equipment,location,issue,creator,created_by,created,status)
             VALUES(?,?,?,?,?,?,?,'open')""", (equipment_id, equipment, location, issue, actor, name, now)).lastrowid
+        if photo:
+            event_id = db.execute("""INSERT INTO service_events(flow,record_id,kind,actor,actor_name,at,worker,note)
+                VALUES('repair',?,'request',?,?,?,?,'')""", (order_id, actor, name, now, actor)).lastrowid
+            service_photos.attach(db, event_id, *photo)
     else:
         order_id = core.number(data.get("id"), "维修工单", minimum=1)
         if action == "repair_submit":
