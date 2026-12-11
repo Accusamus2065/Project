@@ -29,7 +29,7 @@ def scenario_time(day, hour=9, minute=0):
         yield
 
 
-def populate(db):
+def populate(db, *, existing_manager=False):
     password = core.password_hash("Harvest2026!")
     for username, name, role, create, work, verify in (
         ("manager", "陈经理", "manager", 0, 0, 0),
@@ -38,6 +38,8 @@ def populate(db):
         ("tech2", "吴师傅", "employee", 1, 1, 0),
         ("inspect2", "徐检查员", "employee", 0, 0, 1),
     ):
+        if username == "manager" and existing_manager:
+            continue
         db.execute("""INSERT INTO users(username,name,role,rate,password,repair_create_access,
             repair_work_access,repair_verify_access) VALUES(?,?,?,0,?,?,?,?)""",
                    (username, name, role, password, create, work, verify))

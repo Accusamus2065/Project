@@ -489,7 +489,7 @@ def main():
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--init-admin", action="store_true")
     parser.add_argument("--db")
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--port", type=int, default=8774)
     parser.add_argument("--host", default="127.0.0.1")
     args = parser.parse_args()
     path = args.db or ("data/demo.sqlite3" if args.demo else "data/harvest.sqlite3")

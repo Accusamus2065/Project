@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from harvest import core
+from create_maintenance_demo import populate
 
 path=Path(sys.argv[1] if len(sys.argv)>1 else 'data/fresh-demo.sqlite3')
 if path.exists():
@@ -37,4 +38,5 @@ with core.connect(path) as db:
                 core.mutate(db,boss,'direct_sale',dict(date=day,product_id=r['id'],quantity=direct,memo='演示：当天生产未入库直售' if direct else '无直售',version=0))
             actual=r['expected']-direct-(2 if days_ago==0 and r['id']==c['pack_id'] else 0)
             core.mutate(db,checker,'intake_count',dict(date=day,product_id=r['id'],actual=actual,signature=r['signature'],version=r['version']))
+    populate(db, existing_manager=True)
 print(path)

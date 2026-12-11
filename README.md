@@ -112,30 +112,21 @@
 ## 8. 演示数据与启动
 
 
-当前演示库使用 `data/fresh-demo.sqlite3`。包含 3lb 香菇、6lb 香菇、150g 金针菇完整流程和最近三天的工作、点货与直售；实际界面测试还创建了引用采摘的 300g 金针菇流程。示例覆盖核对通过、差异和待点货。示例均非真实业务数据。
+在项目根目录运行以下命令。首次启动会创建本地演示库 `data/fresh-demo.sqlite3`，再次启动会继续使用已保存的练习进度。
 
 ```sh
-python3 -m harvest.server --demo --db data/fresh-demo.sqlite3 --port 8768
+./scripts/start-demo.sh
 ```
 
-```sh
-python3 -m harvest.server --demo --db data/fresh-demo.sqlite3 --port 8774
-```
+浏览器打开 <http://127.0.0.1:8774>。生产、点货、维修和维护共用这个入口。所有演示账号的密码均为 `Harvest2026!`。
 
-
-浏览器打开 <http://127.0.0.1:8774>。
-
-| 角色 | 登录账号 | 演示密码 |
+| 角色 | 登录账号 | 可测试的操作 |
 | --- | --- | --- |
-| 经理 | manager | Harvest2026! |
-| 员工 | employee / employee2 | Harvest2026! |
-| 员工（已开启点货权限） | checker | Harvest2026! |
-
-重新生成演示时使用一个不存在的文件名，脚本不会覆盖已有数据库：
-
-```sh
-python3 scripts/create_demo.py data/new-demo.sqlite3
-```
+| 经理 | manager | 管理设备、转交工单、查看人员验收统计 |
+| 维修执行人 | tech / tech2 | 报修、提交维修结果、处理预防性维护任务 |
+| 检查人 | inspect / inspect2 | 验收、退回、复验 |
+| 员工 | employee / employee2 | 生产报工 |
+| 点货人员 | checker | 点货核对 |
 
 自行部署与维护见 [部署说明](docs/DEPLOYMENT.md)。项目结构与业务规则见 [技术说明](docs/TECHNICAL-README.md)。
 
@@ -165,6 +156,6 @@ python3 scripts/create_demo.py data/new-demo.sqlite3
 
 ### 本地维修维护练习
 
-首次运行 `python3 scripts/create_maintenance_demo.py` 创建独立的练习库，排期按创建当天的多伦多日期生成。用 `python3 -m harvest.server --db data/maintenance-practice.sqlite3 --port 8773` 启动，打开 <http://127.0.0.1:8773>。练习账号为 `manager`（经理）、`tech`（执行人）、`inspect`（检查人），密码均为 `Harvest2026!`。再次启动服务会保留练习进度。如需重练，可在创建命令后指定一个新的数据库路径，并启动对应数据库。
+使用第 8 节的演示入口，登录后进入「维护和维修」。示例包含待处理、待验收、退回及已结单记录。
 
 可用执行人处理周转筐清洗机的退回工单，或给分拣输送带的逾期维护填写延迟原因。换检查人复验后，经理可以核对人员验收统计及年度导出。退回记录中的图片为模拟检查凭证。

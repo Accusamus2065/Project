@@ -46,7 +46,7 @@ python3 -m harvest.server --db /absolute/persistent/path/harvest.sqlite3 --init-
 
 ```sh
 HARVEST_ORIGIN=https://harvest.company.example HARVEST_SECURE_COOKIE=1 \
-python3 -m harvest.server --db /absolute/persistent/path/harvest.sqlite3 --host 127.0.0.1 --port 8765
+python3 -m harvest.server --db /absolute/persistent/path/harvest.sqlite3 --host 127.0.0.1 --port 8774
 ```
 
 域名是占位示例，替换为自己配置的正式地址。由反向代理终结 HTTPS 并转发到 loopback 端口；不要从客户端信任任意代理头。通过进程管理器设置工作目录、重启策略、日志轮转和最小权限账号。操作系统时区设为公司的业务时区，页面日期使用访问设备本地时间，应保持一致。
