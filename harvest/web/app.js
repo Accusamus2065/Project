@@ -58,21 +58,41 @@ function navIcon(id) {
         repairs:'<path d="m4 20 8-8a6 6 0 0 1 7-8l-4 4 2 2 4-4a6 6 0 0 1-7 8l-8 8z"/>', purchases:'<path d="M3 4h2l2 12h12l2-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>', batchSearch: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>', entry: '<path d="M12 5v14M5 12h14"/>', overview: '<path d="M4 19V5M4 19h16M9 15v-4M14 15V7M19 15v-7"/>', inventory: '<path d="m3 7 9-4 9 4v10l-9 4-9-4Z M3 7l9 4 9-4M12 11v10"/>', lots: '<path d="M3 11V4h7l11 11-7 7Z"/><circle cx="7.5" cy="8" r="1"/>', users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 4v2"/>', exports: '<path d="M12 3v15m-6-6 6 6 6-6M5 21h14"/>', backups: '<path d="m12 3 8 3v6c0 5-8 9-8 9S4 17 4 12V6Z"/><path d="m8 12 3 3 5-6"/>', audit: '<path d="M7 3h10v4H7zM7 5H4v16h16V5h-3M8 12h8M8 16h6"/>' };
     return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths[id]}</svg>`;
 }
-// Reveal the current tab within its own strip without moving the page or keyboard focus.
-function revealTab(tab) {
+// Both navigation strips are rebuilt on render. Keep their position on data refreshes.
+function tabPosition(tab) {
+    if (!tab) return null;
+    const strip = tab.parentElement;
+    return {left: strip.scrollLeft, top: strip.scrollTop, index: Array.from(strip.children).indexOf(tab)};
+}
+function revealTab(tab, previous, panel) {
     if (!tab) return;
     const strip = tab.parentElement;
-    if (strip.scrollWidth <= strip.clientWidth) return;
+    if (previous) {
+        strip.scrollLeft = previous.left;
+        strip.scrollTop = previous.top;
+    }
+    const current = tabPosition(tab);
+    const direction = previous ? Math.sign(current.index - previous.index) : 0;
+    const animate = direction && tab.animate && matchMedia('screen and (prefers-reduced-motion: no-preference)').matches;
     const item = tab.getBoundingClientRect();
     const bounds = strip.getBoundingClientRect();
-    if (item.right > bounds.right) strip.scrollLeft += item.right - bounds.right;
-    else if (item.left < bounds.left) strip.scrollLeft += item.left - bounds.left;
+    const delta = Math.max(0, item.right - bounds.right) + Math.min(0, item.left - bounds.left);
+    if (delta) strip.scrollBy({left: delta, behavior: animate ? 'smooth' : 'instant'});
+    if (!animate) return;
+
+    const horizontal = getComputedStyle(strip).display === 'flex';
+    const offset = direction * 9;
+    const timing = {duration: 240, easing: 'cubic-bezier(.2,.75,.25,1)'};
+    panel.animate([
+        {opacity: .55, translate: horizontal ? offset + 'px 0' : '0 ' + offset + 'px'},
+        {opacity: 1, translate: '0 0'}
+    ], timing);
+    tab.animate([{scale: '.96'}, {scale: '1'}], timing);
 }
 function render() {
-    const menuOffset=app.querySelector('.nav')?.scrollTop || 0;
+    const previous = tabPosition(app.querySelector('.nav .active'));
     if (!state) return login(); const manager = state.user.role === 'manager', checker = state.user.role === 'checker', employeePages = state.user.can_count ? ['entry', 'overview', 'inventory'] : ['entry', 'overview']; if (['apply','manage'].includes(state.user.purchase_level)) employeePages.push('purchases'); if (Object.values(state.user.repair_permissions || {}).some(Boolean)) employeePages.push('repairs'); if (checker) page = 'inventory'; else if (!manager && !employeePages.includes(page)) page = 'entry'; app.innerHTML = `<div class="app"><aside class="sidebar"><div class="brand"><img src="/nebo-logo.webp" alt="NEBO Mushrooms"><div>NEBO<small>MUSHROOMS</small></div></div><div class="navlabel">工作空间</div><nav class="nav">${navItems.filter(([id]) => manager || (checker ? id === 'inventory' : employeePages.includes(id))).map(([id, icon, label]) => `<button data-page="${id}" class="${page === id ? 'active' : ''}"><span class="nav-icon" aria-hidden="true">${navIcon(id)}</span>${id === 'entry' && draft?.version ? '修改工作记录' : !manager && id === 'overview' ? '我的记录' : label}${id==='repairs' && state.user.repair_pending ? '<span class="repair-count" aria-label="我的待办">'+state.user.repair_pending+'</span>' : ''}</button>`).join('')}</nav><div class="sidebar-bottom"><div class="identity"><span class="avatar" role="img" aria-label="${esc(state.user.name)}" title="${esc(state.user.name)}">${esc(Array.from(state.user.name.trim())[0]?.toLocaleUpperCase() || '用')}</span><div><strong>${esc(state.user.name)}</strong><small>${manager ? '经理' : checker ? '点货员' : '员工'} · 已登录</small><small class="identity-account">账号：${esc(state.user.username)}</small></div></div></div></aside><div class="workspace"><header class="topbar"><span>生产管理 &nbsp; / &nbsp; ${esc(page === 'entry' && draft?.version ? '修改工作记录' : navItems.find(n => n[0] === page)?.[2])}</span><div class="toolbar"><button class="quiet" id="logout">退出登录</button></div></header><main class="content" id="content"></main></div></div>`;
-    if(menuOffset) app.querySelector('.nav').scrollTop=menuOffset;
-    revealTab(app.querySelector('.nav .active'));
+    revealTab(app.querySelector('.nav .active'), previous, app.querySelector('#content'));
     document.querySelectorAll('[data-page]').forEach(b => b.onclick = () => { captureDraft(); page = b.dataset.page; render() }); document.querySelector('#logout').onclick = async () => { try { await api('logout', {}); state = null; draft = null; dayDrafts.clear(); dateRequest++; login() } catch (e) { notify(e.message) } };
     ({ repairs: repairsPage, purchases: purchasesPage, entry: entry, overview: overview, inventory: inventory, lots: lots, users: users, exports: monthlyExports, batchSearch: batchSearch, backups: backups, audit: audit })[page]();
     bindDate();
@@ -145,7 +165,13 @@ function enhanceLotPickers(root = document) {
             if(!choices[index])return;
             select.value=choices[index].value;select.setCustomValidity('');trigger.removeAttribute('aria-invalid');sync();close();trigger.focus();
             select.dispatchEvent(new Event('change',{bubbles:true}));
-            if(isPiece){const rowIndex=[...document.querySelectorAll('.piece-data select')].indexOf(select);entry();document.querySelectorAll('.piece-data .lot-trigger')[rowIndex]?.focus()}
+            if (isPiece) {
+                const rowIndex = [...document.querySelectorAll('.piece-data select')].indexOf(select);
+                entry();
+                const selected = document.querySelectorAll('.piece-data .lot-trigger')[rowIndex];
+                selected?.focus();
+                selected?.classList.add('just-selected');
+            }
             else enhanceLotPickers();
         }
         trigger.onclick = () => open ? close() : show();
@@ -274,6 +300,15 @@ async function selectReportEmployee() {
   if (button.isConnected) notify(error.message);
  } finally { button.disabled = false; }
 }
+function focusNewRow(selector, control) {
+    const row = document.querySelector(selector + ':last-of-type');
+    row.querySelector(control).focus();
+    if (row.animate && matchMedia('screen and (prefers-reduced-motion: no-preference)').matches) {
+        row.animate([{opacity: .35, translate: '0 -8px'}, {opacity: 1, translate: '0 0'}],
+            {duration: 230, easing: 'cubic-bezier(.2,.75,.25,1)'});
+    }
+}
+
 function entry() {
  const today = state.business_date;
  const chooseEmployee = canCorrectReports() && day <= today
@@ -303,10 +338,10 @@ function entry() {
  const reasonLabel = draft.version ? '修改原因' : backfill ? '补录原因' : onBehalf ? '代录原因' : '';
  const entryTitle = draft.version ? '修改工作记录' : backfill ? '补录工作记录' : onBehalf ? '代录工作记录' : '记录今天的工作';
  const deadline = draft.version && !canCorrectReports() ? ` · 可修改至 ${nextReportDay(day)} 当天结束` : '';
- content(heading(entryTitle, `${esc(employee.name)} · ${day}${deadline}`, chooseEmployee) + `<div class="grid"><form id="entry-form" autocomplete="off"><section class="card"><div class="card-head"><div><h2><span class="step">01</span>计件工作</h2><p>成品按批号分行填写数量；半成品无需批号。</p></div><small>按产品单价计算</small></div>${draft.pieces.length ? '<div class="piece-row row-head"><span>产品 / 规格</span><span>Lot number</span><span>数量</span><span class="amount">金额</span><span></span></div>' : ''}${draft.pieces.map((p, i) => { const l = state.products.find(l => l.id === Number(p.product_id)); return `<div class="piece-row piece-data"><span class="mobile-piece-title">计件项目 ${i + 1}</span><div><select aria-label="第 ${i + 1} 项产品" required>${lotOptions(p.product_id, true)}</select><small class="lot-rate">${l ? `${cash(draft.snapshotPrices?.[p.snapshot_id] ?? draft.prices?.[l.id] ?? l.price)} / ${esc(l.unit)}` : '请选择产品'}</small></div><label class="piece-lot"><span class="mobile-field-label">Lot number</span>${l?.stage==='finished'?`<input data-lot-number autocomplete="off" data-product="${l.id}" data-original-lot="${esc(p.original_lot||'')}" ${p.original_lot && p.original_lot===p.lot_number ? '' : 'pattern="[A-Za-z0-9]+"'} aria-label="第 ${i+1} 项 Lot number" type="text" maxlength="80" autocapitalize="characters" spellcheck="false" value="${esc(p.lot_number||'')}" placeholder="选择或输入新批号" ${p.legacy_lot ? '' : 'required'}>`:'<span class="muted">—</span>'}</label><label class="piece-quantity"><span class="mobile-field-label">数量</span><input aria-label="第 ${i + 1} 项数量" inputmode="numeric" type="number" min="1" max="10000000" step="1" value="${esc(p.quantity)}" required></label><span class="amount line-amount">0.00</span><button class="remove" type="button" data-remove-piece="${i}" aria-label="移除计件项">×</button></div>` }).join('')}<button class="add" type="button" id="add-piece" aria-label="添加计件工作">＋ 添加</button></section><section class="card"><div class="card-head"><div><h2><span class="step">02</span>计时工作</h2><p>没有计时工作可跳过。</p></div><small>${cash(rate)} / 小时</small></div>${draft.timed.map((t, i) => `<div class="time-row time-data"><label>小时数<input type="number" inputmode="decimal" min="0.05" max="24" step="0.05" value="${esc(t.hours)}" required></label><label><span id="time-label-${i}">工作备注</span><input aria-labelledby="time-label-${i}" type="text" maxlength="500" placeholder="例如：接种、上包。" value="${esc(t.memo)}" required></label><button class="remove" type="button" data-remove-time="${i}" aria-label="移除计时项">×</button></div>`).join('')}<button class="add" type="button" id="add-time" aria-label="添加计时工作">＋ 添加</button></section><section class="card"><h2><span class="step">03</span>当天总工时</h2><div class="hours-equation"><label>计件工时（小时）<input name="hours" type="number" inputmode="decimal" min="0" max="24" step="0.05"  value="${esc(draft.hours)}"></label><span class="hours-plus" aria-hidden="true">＋</span><div class="hours-auto"><span>计时工时（自动汇总）</span><output id="timed-hours" aria-live="polite">0 小时</output></div></div><div class="hours-result">当天总工时 <output id="total-hours" aria-live="polite">0 小时</output></div><div class="hint">只填写计件工作的时长，上方计时工作自动相加。仅做计时工作时可留空。</div>${reasonLabel ? `<label class="full">${reasonLabel}<input name="reason" maxlength="500" value="${esc(draft.reason)}" required placeholder="填写原因"></label>` : ''}<div id="entry-error" class="error" role="alert"></div></section></form><aside class="card summary" id="entry-summary" tabindex="-1"><div class="summary-label">当天工作产值</div><div class="big-money" id="sum-total">0.00</div><dl><div><dt>计件金额</dt><dd id="sum-pieces">0.00</dd></div><div><dt>计时金额</dt><dd id="sum-time">0.00</dd></div><div><dt>总工时</dt><dd id="sum-hours">—</dd></div></dl><hr><div class="summary-label">平均每小时产值</div><div class="efficiency"><strong id="sum-efficiency">—</strong><small>/ 小时</small></div><div class="summary-result" id="sum-reference"></div><div class="summary-actions"><button class="primary" type="submit" form="entry-form">${draft.version ? '保存修正' : backfill ? '提交补录' : onBehalf ? '提交代录' : '提交今日记录'} →</button>${draft.version ? '<button class="summary-secondary" type="button" id="cancel-edit">取消修改</button>' : ''}</div><p class="summary-note">${draft.version ? '原有产品和计时工作保留提交时价格。' : '提交后保存当时单价。入库核对结果可在工作记录中查看。'}</p></aside><div class="mobile-submitbar"><div><small>当天产值 / 总工时</small><strong id="mobile-total">0.00 <span> / —</span></strong></div><button type="button" class="primary" id="review-summary">核对并提交</button></div></div>`);
+ content(heading(entryTitle, `${esc(employee.name)} · ${day}${deadline}`, chooseEmployee) + `<div class="grid"><form id="entry-form" autocomplete="off"><section class="card"><div class="card-head"><div><h2><span class="step">01</span>计件工作</h2><p>成品按批号分行填写数量；半成品无需批号。</p></div><small>按产品单价计算</small></div>${draft.pieces.length ? '<div class="piece-row row-head"><span>产品 / 规格</span><span>批号 / Lot</span><span>数量</span><span class="amount">金额</span><span></span></div>' : ''}${draft.pieces.map((p, i) => { const l = state.products.find(l => l.id === Number(p.product_id)); return `<div class="piece-row piece-data"><span class="mobile-piece-title">计件项目 ${i + 1}</span><div><select aria-label="第 ${i + 1} 项产品" required>${lotOptions(p.product_id, true)}</select><small class="lot-rate">${l ? `${cash(draft.snapshotPrices?.[p.snapshot_id] ?? draft.prices?.[l.id] ?? l.price)} / ${esc(l.unit)}` : '请选择产品'}</small></div><label class="piece-lot"><span class="mobile-field-label">批号 / Lot</span>${l?.stage==='finished'?`<input data-lot-number autocomplete="off" data-product="${l.id}" data-original-lot="${esc(p.original_lot||'')}" ${p.original_lot && p.original_lot===p.lot_number ? '' : 'pattern="[A-Za-z0-9]+"'} aria-label="第 ${i+1} 项 Lot number" type="text" maxlength="80" autocapitalize="characters" spellcheck="false" value="${esc(p.lot_number||'')}" placeholder="选择或输入批号" ${p.legacy_lot ? '' : 'required'}>`:'<span class="muted">' + (l ? '无需批号' : '—') + '</span>'}</label><label class="piece-quantity"><span class="mobile-field-label">数量</span><input aria-label="第 ${i + 1} 项数量" inputmode="numeric" type="number" min="1" max="10000000" step="1" value="${esc(p.quantity)}" required></label><span class="amount line-amount">0.00</span><button class="remove" type="button" data-remove-piece="${i}" aria-label="移除计件项">×</button></div>` }).join('')}<button class="add" type="button" id="add-piece" aria-label="添加计件工作"><span aria-hidden="true">＋</span>添加计件工作</button></section><section class="card"><div class="card-head"><div><h2><span class="step">02</span>计时工作</h2><p>没有计时工作可跳过。</p></div><small>${cash(rate)} / 小时</small></div>${draft.timed.map((t, i) => `<div class="time-row time-data"><label>小时数<input type="number" inputmode="decimal" min="0.05" max="24" step="0.05" value="${esc(t.hours)}" required></label><label><span id="time-label-${i}">工作备注</span><input aria-labelledby="time-label-${i}" type="text" maxlength="500" placeholder="例如：接种、上包。" value="${esc(t.memo)}" required></label><button class="remove" type="button" data-remove-time="${i}" aria-label="移除计时项">×</button></div>`).join('')}<button class="add" type="button" id="add-time" aria-label="添加计时工作"><span aria-hidden="true">＋</span>添加计时工作</button></section><section class="card"><h2><span class="step">03</span>当天总工时</h2><div class="hours-equation"><label>计件工时（小时）<input name="hours" type="number" inputmode="decimal" min="0" max="24" step="0.05"  value="${esc(draft.hours)}"></label><span class="hours-plus" aria-hidden="true">＋</span><div class="hours-auto"><span>计时工时（自动汇总）</span><output id="timed-hours" aria-live="polite">0 小时</output></div></div><div class="hours-result">当天总工时 <output id="total-hours" aria-live="polite">0 小时</output></div><div class="hint">只填写计件工作的时长，上方计时工作自动相加。仅做计时工作时可留空。</div>${reasonLabel ? `<label class="full">${reasonLabel}<input name="reason" maxlength="500" value="${esc(draft.reason)}" required placeholder="填写原因"></label>` : ''}<div id="entry-error" class="error" role="alert"></div></section></form><aside class="card summary" id="entry-summary" tabindex="-1"><div class="summary-label">当天工作产值</div><div class="big-money" id="sum-total">0.00</div><dl><div><dt>计件金额</dt><dd id="sum-pieces">0.00</dd></div><div><dt>计时金额</dt><dd id="sum-time">0.00</dd></div><div><dt>总工时</dt><dd id="sum-hours">—</dd></div></dl><hr><div class="summary-label">平均每小时产值</div><div class="efficiency"><strong id="sum-efficiency">—</strong><small>/ 小时</small></div><div class="summary-result" id="sum-reference"></div><div class="summary-actions"><button class="primary" type="submit" form="entry-form">${draft.version ? '保存修正' : backfill ? '提交补录' : onBehalf ? '提交代录' : '提交今日记录'} →</button>${draft.version ? '<button class="summary-secondary" type="button" id="cancel-edit">取消修改</button>' : ''}</div><p class="summary-note">${draft.version ? '原有产品和计时工作保留提交时价格。' : '提交后保存当时单价。入库核对结果可在工作记录中查看。'}</p></aside><div class="mobile-submitbar"><div><small>当天产值 / 总工时</small><strong id="mobile-total">0.00 <span> / —</span></strong></div><button type="button" class="primary" id="review-summary">核对并提交</button></div></div>`);
     bindEmployee();
     document.querySelectorAll('[data-lot-number]').forEach(attachBatchSuggestions);
-    document.querySelector('#add-piece').onclick = () => { captureDraft(); draft.pieces.push({ product_id: '', quantity: '' }); entry(); document.querySelector('.piece-data:last-of-type .lot-trigger')?.focus() }; document.querySelector('#add-time').onclick = () => { captureDraft(); draft.timed.push({ hours: '', memo: '' }); entry(); document.querySelector('.time-data:last-of-type input')?.focus() }; document.querySelectorAll('[data-remove-piece]').forEach(b => b.onclick = () => { captureDraft(); draft.pieces.splice(+b.dataset.removePiece, 1); entry() }); document.querySelectorAll('[data-remove-time]').forEach(b => b.onclick = () => { captureDraft(); draft.timed.splice(+b.dataset.removeTime, 1); entry() }); document.querySelector('#cancel-edit')?.addEventListener('click', () => { dayDrafts.delete(day); draft = null; page = 'overview'; render() });
+    document.querySelector('#add-piece').onclick = () => { captureDraft(); draft.pieces.push({ product_id: '', quantity: '' }); entry(); focusNewRow('.piece-data', '.lot-trigger') }; document.querySelector('#add-time').onclick = () => { captureDraft(); draft.timed.push({ hours: '', memo: '' }); entry(); focusNewRow('.time-data', 'input') }; document.querySelectorAll('[data-remove-piece]').forEach(b => b.onclick = () => { captureDraft(); draft.pieces.splice(+b.dataset.removePiece, 1); entry() }); document.querySelectorAll('[data-remove-time]').forEach(b => b.onclick = () => { captureDraft(); draft.timed.splice(+b.dataset.removeTime, 1); entry() }); document.querySelector('#cancel-edit')?.addEventListener('click', () => { dayDrafts.delete(day); draft = null; page = 'overview'; render() });
     const form = document.querySelector('#entry-form'); form.oninput = form.onchange = () => { document.querySelector('#entry-error').textContent = ''; calculate() }; form.onsubmit = saveWorkRecord; document.querySelector('#review-summary').onclick = reviewWorkRecord; enhanceLotPickers(); calculate(); bindDate();
 }
 
@@ -847,3 +882,206 @@ function batchSearch() {
   }catch(err){if(page==='batchSearch'&&token===batchRequest)document.querySelector('#batch-results').textContent=err.message}
  }
 }
+
+// Date controls stay native form fields, including their min/max and validity rules.
+(function installCalendar() {
+    if (!HTMLElement.prototype.showPopover) return;
+    const selector = 'input[type="date"],input[type="month"],input[type="datetime-local"]';
+    const pad = n => String(n).padStart(2, '0');
+    const monthKey = (year, month) => String(year).padStart(4, '0') + '-' + pad(month);
+    const weekdays = ['一','二','三','四','五','六','日'];
+    document.documentElement.classList.add('has-calendar');
+
+    function open(input) {
+        if (input.disabled || input.readOnly || !input.isConnected) return;
+        const monthOnly = input.type === 'month';
+        const withTime = input.type === 'datetime-local';
+        const today = localDate();
+        const min = input.min.slice(0,10) || '0001-01-01';
+        const max = input.max.slice(0,10) || '9999-12-31';
+        const inside = key => key >= min.slice(0,key.length) && key <= max.slice(0,key.length);
+        let selected = input.value.slice(0,10);
+        const range = input.closest('#audit-filters,.export-controls');
+        const start = range?.querySelector('[name=start],#export-start')?.value;
+        const end = range?.querySelector('[name=end],#export-end')?.value;
+        const initial = selected || (!monthOnly && (start || end)) || (today < min ? min : today > max ? max : today);
+        let [year, month] = initial.split('-').map(Number);
+        let mode = monthOnly ? 'months' : 'days';
+        const popup = document.createElement('div');
+        popup.popover = 'auto';
+        popup.className = 'nebo-calendar';
+        popup.setAttribute('role','dialog');
+        const label = input.getAttribute('aria-label') || input.labels?.[0]?.firstChild?.textContent?.trim() || '选择日期';
+        popup.setAttribute('aria-label',label);
+        popup.innerHTML = `
+          <div class="cal-header">
+            <button type="button" data-move="-1">‹</button>
+            <button type="button" class="cal-title" aria-live="polite"></button>
+            <button type="button" data-move="1">›</button>
+          </div>
+          <div class="cal-body"></div>
+          ${withTime ? '<label class="cal-time">多伦多时间<input type="time" required></label>' : ''}
+          <div class="cal-footer">
+            <button type="button" data-today>${monthOnly?'本月':'今天'}</button>
+            ${!input.required && !['work-date','batch-date'].includes(input.id) ? '<button type="button" data-clear>清空</button>':''}
+            <button type="button" data-close>取消</button>
+            ${withTime ? '<button type="button" class="primary" data-apply>确定</button>' : ''}
+          </div>`;
+        const time = popup.querySelector('input');
+        if (time) time.value = input.value.slice(11,16);
+        const title = popup.querySelector('.cal-title');
+        const body = popup.querySelector('.cal-body');
+        const dialog = input.closest('dialog');
+        const root = dialog || document.querySelector('#content');
+        root.append(popup);
+        const events = new AbortController();
+        const options = {signal:events.signal};
+        function close() {
+            if (popup.matches(':popover-open')) popup.hidePopover();
+        }
+        function position() {
+            if (!input.isConnected || !popup.isConnected) return;
+            const box = input.getBoundingClientRect();
+            const {offsetHeight:h, offsetWidth:w} = popup;
+            const below = innerHeight - box.bottom;
+            let top = below >= h + 16 || below >= box.top ? box.bottom + 8 : box.top - h - 8;
+            let left = box.left + w <= innerWidth - 8 ? box.left : box.right - w;
+            if (Math.max(below,box.top) < h + 16 && Math.max(box.left,innerWidth-box.right) >= w + 16) {
+                left = innerWidth-box.right >= w + 16 ? box.right + 8 : box.left - w - 8;
+                top = box.top + (box.height - h) / 2;
+            }
+            popup.style.left = Math.max(8, Math.min(left,innerWidth-w-8)) + 'px';
+            popup.style.top = Math.max(8, Math.min(top,innerHeight-h-8)) + 'px';
+        }
+        popup.addEventListener('beforetoggle', event => {
+            if (event.newState !== 'closed') return;
+            events.abort();
+            observer.disconnect();
+            input.removeAttribute('aria-expanded');
+            queueMicrotask(() => popup.remove());
+        });
+        const observer = new MutationObserver(() => {
+            if (!input.isConnected || !popup.isConnected) {
+                events.abort();
+                observer.disconnect();
+                popup.remove();
+            }
+        });
+        observer.observe(dialog || app, {childList:true, subtree:true});
+        if (dialog) dialog.addEventListener('close',close,options);
+        document.addEventListener('focusin', e => {
+            if (e.target !== input && !popup.contains(e.target)) close();
+        }, options);
+        window.addEventListener('resize',position,options);
+        window.addEventListener('scroll',position,{...options,capture:true});
+        function commit(value) {
+            close();
+            input.focus({preventScroll:true});
+            if (value === input.value) return;
+            input.value = value;
+            input.dispatchEvent(new Event('input',{bubbles:true}));
+            input.dispatchEvent(new Event('change',{bubbles:true}));
+        }
+        function cell(key, text) {
+            const pressed = selected.startsWith(key);
+            const current = today.startsWith(key);
+            const inRange = key.length === 10 && start && end && key >= start && key <= end;
+            return `<button type="button" data-key="${key}" ${inRange?'class="cal-range"':''} aria-label="${key}" aria-pressed="${pressed}"
+                ${current?'aria-current="date"':''} ${inside(key)?'':'disabled'}>${text}</button>`;
+        }
+        function shift(step) {
+            const count = year * 12 + month - 1 + step;
+            return [Math.floor(count / 12), count % 12 + 1];
+        }
+        function draw(focusKey) {
+            const prefix = monthKey(year,month);
+            const decade = Math.floor(year/10)*10;
+            const days = mode === 'days', months = mode === 'months';
+            title.textContent = days ? year+' 年 '+month+' 月' : months ? year+' 年' : decade+' – '+(decade+9);
+            title.setAttribute('aria-label',title.textContent + (days?'，选择月份':months?'，选择年份':'，返回月份'));
+            for (const button of popup.querySelectorAll('[data-move]')) {
+                const delta = +button.dataset.move;
+                const target = days ? monthKey(...shift(delta)) : String(months ? year+delta : decade+(delta>0?10:-1)).padStart(4,'0');
+                button.disabled = target.length !== (days?7:4) || !inside(target);
+                button.setAttribute('aria-label',(delta<0?'上':'下')+(days?'个月':months?'一年':'十年'));
+            }
+            body.className = 'cal-body cal-'+mode;
+            if (days) {
+                // UTC arithmetic prevents DST boundaries from moving the weekday.
+                const first = new Date(prefix+'-01T00:00:00Z');
+                const offset = (first.getUTCDay()+6)%7;
+                first.setUTCMonth(first.getUTCMonth()+1,0);
+                body.innerHTML = weekdays.map(d=>'<span>'+d+'</span>').join('') +
+                    '<i></i>'.repeat(offset) + Array.from({length:first.getUTCDate()},(_,i)=>cell(prefix+'-'+pad(i+1),i+1)).join('');
+            } else {
+                body.innerHTML = Array.from({length:months?12:10},(_,i)=>months
+                    ? cell(monthKey(year,i+1),(i+1)+' 月')
+                    : cell(String(decade+i).padStart(4,'0'),decade+i)).join('');
+            }
+            popup.querySelector('[data-today]').disabled = !inside(monthOnly?today.slice(0,7):today);
+            if (time) popup.querySelector('[data-apply]').disabled = !selected;
+            const active = body.querySelector(`[data-key="${focusKey}"]:enabled`) ||
+                body.querySelector('[aria-pressed=true]:enabled') || body.querySelector('[aria-current]:enabled') || body.querySelector('button:enabled');
+            body.querySelectorAll('button').forEach(b=>b.tabIndex=b===active?0:-1);
+            position();
+            (active || title).focus({preventScroll:true});
+        }
+        function pick(key) {
+            if (key.length === 4) { year=+key; mode='months'; draw(monthKey(year,month)); }
+            else if (key.length === 7 && !monthOnly) {
+                [year,month]=key.split('-').map(Number); mode='days'; draw();
+            } else if (withTime) {
+                selected=key;
+                [year,month]=key.split('-').map(Number); mode='days'; draw();
+                time.focus({preventScroll:true});
+            } else commit(key);
+        }
+        popup.onclick = e => {
+            const b=e.target.closest('button');
+            if (!b) return;
+            if (b.dataset.key) return pick(b.dataset.key);
+            if (b.hasAttribute('data-clear')) return commit('');
+            if (b.hasAttribute('data-close')) { close(); input.focus({preventScroll:true}); return; }
+            if (b.hasAttribute('data-today')) return pick(monthOnly?today.slice(0,7):today);
+            if (b.hasAttribute('data-apply')) {
+                if (time.reportValidity()) commit(selected+'T'+time.value);
+                return;
+            }
+            if (b === title) mode = mode === 'months' ? 'years' : 'months';
+            else if (mode === 'days') [year,month]=shift(+b.dataset.move);
+            else year += +b.dataset.move * (mode==='months'?1:10);
+            draw();
+        };
+        popup.onkeydown = e => {
+            if (e.key==='Escape') {
+                e.preventDefault(); e.stopPropagation(); close(); input.focus({preventScroll:true}); return;
+            }
+            if (!e.target.dataset.key) return;
+            const cols = mode==='days' ? 7 : mode==='years' ? 5 : 3;
+            const delta = {ArrowLeft:-1,ArrowRight:1,ArrowUp:-cols,ArrowDown:cols}[e.key];
+            if (!delta) return;
+            e.preventDefault();
+            const cells = [...body.querySelectorAll('button')];
+            const next = cells[cells.indexOf(e.target)+delta];
+            if (next && !next.disabled) {
+                e.target.tabIndex=-1; next.tabIndex=0; next.focus();
+            } else if (!next && mode==='days') {
+                const date=new Date(e.target.dataset.key+'T00:00:00Z');
+                date.setUTCDate(date.getUTCDate()+delta);
+                const key=date.toISOString().slice(0,10);
+                if (inside(key)) { year=date.getUTCFullYear(); month=date.getUTCMonth()+1; draw(key); }
+            }
+        };
+        input.setAttribute('aria-expanded','true');
+        popup.showPopover();
+        draw();
+    }
+    document.addEventListener('click',e=>{
+        if (e.target.matches(selector)) { e.preventDefault(); open(e.target); }
+    });
+    document.addEventListener('keydown',e=>{
+        if (e.target.matches(selector) && (e.key===' ' || (e.altKey && e.key==='ArrowDown'))) {
+            e.preventDefault(); open(e.target);
+        }
+    });
+})();

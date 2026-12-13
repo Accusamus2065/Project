@@ -336,12 +336,23 @@ function equipmentExport(title,rows,renderDocument,year='',landscape=false) {
 
 const equipmentIcons = {repairs:'repairs',maintenance:'maintenance',external:'external',registry:'inventory',rates:'overview'};
 function equipmentPage(title,action,id) {
+ const previous = tabPosition(document.querySelector('.equipment-tabs [aria-pressed="true"]'));
  content(`<div class="equipment-page"><div class="equipment-banner"><header class="equipment-heading"><div class="equipment-page-title"><span class="equipment-symbol">${navIcon(equipmentIcons[equipmentSection])}</span><h1>${esc(title)}</h1></div>${action}</header>${equipmentTabs()}</div><section class="equipment-card" aria-label="${title}" id="${id}" aria-live="polite">正在读取记录…</section></div>`);
- bindEquipmentTabs();
+ bindEquipmentTabs(previous);
+}
+function equipmentList(columns, rows, empty) {
+ if (!rows.length) return `<p class="empty">${esc(empty)}</p>`;
+ return `<div class="service-list">
+  <div class="service-columns" aria-hidden="true"><span>${columns[0]}</span><span>${columns[1]}</span><span>状态</span><span>操作</span></div>
+  ${rows.join('')}</div>`;
 }
 function equipmentRecord(name,description,metadata,status,action,tone='') {
- return `<article class="equipment-record"><div><header><h3>${esc(name)}</h3></header>
-  ${description?`<p>${esc(description)}</p>`:''}<small class="record-meta">${metadata.filter(Boolean).map(v=>`<span>${esc(v)}</span>`).join('')}</small></div><span class="badge ${tone}">${esc(status)}</span>${action}</article>`;
+ const [primary,...secondary]=metadata;
+ return `<article class="equipment-record">
+  <div class="service-subject"><h3>${esc(name)}</h3>${description?`<p>${esc(description)}</p>`:''}</div>
+  <div class="service-info">${esc(primary)}${secondary.filter(Boolean).map(v=>`<small>${esc(v)}</small>`).join('')}</div>
+  <span class="badge ${tone}">${esc(status)}</span>${action || '<span class="service-no-action">—</span>'}
+ </article>`;
 }
 function equipmentToolbar(title,filters,tools='') {
  return `<header class="equipment-toolbar"><div class="equipment-list-controls"><h2>${title}</h2><div class="equipment-filters">${filters}</div></div><div class="equipment-tools">${tools}</div></header>`;
@@ -359,8 +370,8 @@ function equipmentTabs() {
   [['repairs','维修工单'],['maintenance','预防性维护'],['external','第三方维护'],...(state.user.role==='manager'?[['registry','设备管理'],['rates','人员验收统计']]:[])].map(([key,label])=>
    `<button data-equipment-section="${key}" aria-pressed="${equipmentSection===key}">${navIcon(equipmentIcons[key])}${label}${counts[key] ? `<span class="equipment-tab-count">${counts[key]}</span>` : ''}</button>`).join('')+'</div>';
 }
-function bindEquipmentTabs() {
- revealTab(document.querySelector('.equipment-tabs [aria-pressed="true"]'));
+function bindEquipmentTabs(previous) {
+ revealTab(document.querySelector('.equipment-tabs [aria-pressed="true"]'), previous, document.querySelector('.equipment-page > .equipment-card'));
  document.querySelectorAll('[data-equipment-section]').forEach(b=>b.onclick=()=>{
   equipmentSection=b.dataset.equipmentSection; repairsPage();
  });
@@ -396,7 +407,10 @@ async function repairsPage() {
    const filters=[[false,'进行中'],[true,'已关闭']].map(([value,label]) =>
     `<button data-closed="${value}" aria-pressed="${closed===value}">${label} · ${orders.filter(r=>(r.status==='closed')===value).length}</button>`).join('');
    list.innerHTML=equipmentToolbar('工单列表',filters,yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
-    (rows.map(r=>equipmentRecord(r.equipment,r.issue,[r.location,businessTime(r.created),r.created_by,handoffAssignee(r)],reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`,equipmentStatusTone(r))).join('') || '<p class="empty">暂无工单</p>');
+    equipmentList(['设备 / 故障描述','报修信息'],rows.map(r=>equipmentRecord(
+     r.equipment,r.issue,[r.location || r.created_by,[r.location && r.created_by,businessTime(r.created)].filter(Boolean).join(' · '),handoffAssignee(r)],
+     reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`,equipmentStatusTone(r)
+    )),'暂无工单');
    enhanceLotPickers(list);
   }
   draw();

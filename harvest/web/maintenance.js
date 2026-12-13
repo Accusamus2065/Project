@@ -203,8 +203,12 @@ function pmOverdue(task,today) {
 }
 
 async function maintenancePage() {
- const add=state.user.role==='manager'?'<button data-new-plan class="primary" disabled>＋ 新建维护计划</button>':'';
- equipmentPage('预防性维护',add,'pm-panel');
+ const add=state.user.role==='manager'?'<button data-new-plan class="primary" aria-label="新建维护计划" disabled>＋ 新建<span>维护</span>计划</button>':'';
+ equipmentPage('预防性维护',`<div class="pm-actions-head">
+  <button id="pm-reminders" hidden aria-haspopup="dialog">
+   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9M10 20a2.4 2.4 0 0 0 4 0"/></svg>
+   <span>频率提醒</span><strong></strong>
+  </button>${add}</div>`,'pm-panel');
  const panel=document.querySelector('#pm-panel');
  try {
   const data=await api('maintenance');
@@ -213,63 +217,133 @@ async function maintenancePage() {
   const addButton=document.querySelector('[data-new-plan]');
   if(addButton){addButton.disabled=false;addButton.onclick=()=>chooseEquipment(addButton,rows=>{pmView='plans';draw();pmPlanForm(null,{},today,rows);});}
   const assetById=new Map(equipment.map(e=>[e.id,e]));
-  const adjustmentCount=plans.filter(p=>p.needs_adjustment && !assetById.get(p.equipment_id)?.retired).length;
-  const tabs={tasks:'待办',plans:'维护计划'+(adjustmentCount?' · '+adjustmentCount+' 项频率待调整':''),history:'历史'};
+  const tabs={tasks:'待办',plans:'维护计划',history:'已关闭'};
   const btn=(attr,id,label)=>`<button data-${attr}="${id}">${label}</button>`;
   let historyYear=today.slice(0,4);
   const years=[...new Set([historyYear,...tasks.map(t=>t.due.slice(0,4))])].sort().reverse();
   let month='', date='', predictions=[], forecastError='', forecastReady=false, request=0;
   const activePlans=plans.filter(p=>!assetById.get(p.equipment_id)?.retired);
-  const currentTasks=()=>tasks.filter(t=>month?t.due.startsWith(date||month):t.status!=='closed').reverse();
+  const currentTasks=()=>tasks.filter(t=>t.status!=='closed' && (!month || t.due.startsWith(date||month))).reverse();
   const futureTasks=()=>month?predictions.filter(t=>t.due.startsWith(date||month)):data.upcoming;
-  function draw() {
-   let body='';
-   if(pmView==='plans') {
-    body=activePlans.map(p=>{
-     const e=assetById.get(p.equipment_id);
-     const cycle='每 '+p.interval+' '+(p.unit==='months'?'个月':reportChoice(pmUnits[p.unit]));
-     return equipmentRecord(e.name,p.content,[e.model,cycle,'下次 '+p.next_due],p.needs_adjustment?'频率需调整':'执行中',permissions.manage?btn('pm-plan',p.id,'调整计划'):'',p.needs_adjustment?'needs-rework':'pm-current');
+  const cycleLabel=p=>'每 '+p.interval+' '+(p.unit==='months'?'个月':reportChoice(pmUnits[p.unit]));
+  const adjustments=activePlans.filter(p=>p.needs_adjustment);
+  if(adjustments.length) {
+   const reminders=document.querySelector('#pm-reminders');
+   reminders.hidden=false;
+   reminders.querySelector('strong').textContent=adjustments.length;
+   reminders.setAttribute('aria-label',`维护频率提醒，${adjustments.length} 项待调整`);
+   reminders.onclick=()=>{
+    const items=adjustments.map(p=>{
+     const review=tasks.filter(t=>t.plan_id===p.id && t.frequency==='adjust')
+      .sort((a,b)=>String(b.verified).localeCompare(String(a.verified)))[0];
+     return `<article class="pm-reminder">
+      <h3>${esc(assetById.get(p.equipment_id).name)}</h3><p>${esc(p.content)}</p>
+      <small>当前周期 · ${esc(cycleLabel(p))}　下次 · ${esc(p.next_due)}</small>
+      ${review?`<div class="pm-review-note"><small>${esc(review.verified_by)} · ${esc(businessTime(review.verified))} 验收</small>
+       <p>${esc(review.verify_note || '建议调整维护频率')}</p></div>`:''}
+      ${permissions.manage?`<button class="primary" data-adjust="${p.id}">调整计划</button>`:''}
+     </article>`;
     }).join('');
+    showModal('维护频率提醒',`<div class="pm-reminders">${items}</div>`);
+    modal.querySelectorAll('[data-adjust]').forEach(button=>button.onclick=()=>{
+     const plan=adjustments.find(p=>p.id===Number(button.dataset.adjust));
+     modal.close();
+     pmPlanForm(assetById.get(plan.equipment_id),plan,today);
+    });
+   };
+  }
+  function taskScope() {
+   const end = new Date(data.week_end+'T00:00:00Z');
+   const start = new Date(end);
+   start.setUTCDate(start.getUTCDate()-6);
+   const format = (d,showYear) => (showYear ? d.getUTCFullYear()+'年' : '') +
+       (d.getUTCMonth()+1)+'月'+d.getUTCDate()+'日';
+   const week = format(start,true)+' – '+format(end,start.getUTCFullYear()!==end.getUTCFullYear());
+   const controls = month ? `
+    <label>计划月份<span class="pm-date-field">
+     <input autocomplete="off" id="pm-month" type="month" value="${esc(month)}" required>
+     <span aria-hidden="true">${esc(month.slice(0,4))}年${Number(month.slice(5))}月</span>
+    </span></label>
+    <label>具体日期<span class="pm-date-field">
+     <input autocomplete="off" id="pm-date" type="date" aria-label="具体日期" value="${esc(date)}"
+      min="${month}-01" max="${new Date(Date.UTC(+month.slice(0,4),+month.slice(5),0)).toISOString().slice(0,10)}">
+     ${date?'':'<span aria-hidden="true">全部日期</span>'}
+    </span></label>` : `
+    <strong class="pm-week">${navIcon('maintenance')}${week}</strong>
+    <small>含往期未结任务</small>`;
+   return `<div class="pm-scope">
+    <div class="pm-period" role="group" aria-label="查看范围">
+     <button data-week aria-pressed="${!month}">本周</button>
+     <button data-month aria-pressed="${!!month}">按月</button>
+    </div>${controls}</div>`;
+  }
+  function draw() {
+   let body,forecast='';
+   if(pmView==='plans') {
+    body=equipmentList(['设备 / 维护内容','周期 / 下次计划'],activePlans.map(p=>{
+     const e=assetById.get(p.equipment_id);
+     return equipmentRecord(e.name,p.content,[cycleLabel(p),'下次 '+p.next_due,e.model],
+      p.needs_adjustment?'需调整':'执行中',permissions.manage?btn('pm-plan',p.id,'调整计划'):'',
+      p.needs_adjustment?'needs-rework':'pm-current');
+    }),'暂无维护计划');
    } else {
-    const rows=pmView==='history'?tasks.filter(t=>t.status==='closed' && t.due.startsWith(historyYear)):currentTasks();
-    body=rows.map(t=>{
+    const closed=pmView==='history';
+    const rows=closed?tasks.filter(t=>t.status==='closed' && t.due.startsWith(historyYear)):currentTasks();
+    body=equipmentList(['设备 / 维护内容',closed?'计划 / 验收':'计划 / 期限'],rows.map(t=>{
      const late=pmOverdue(t,today), redo=lastServiceAction(t)?.kind==='reject';
      const label=late?(redo?'返工逾期':'首次提交逾期'):reviewStatus(t,pmStatus);
      const deadline=t.status==='open'?reportChoice(pmDeadlineLabel(t))+' '+(t.submission_deadline||'未记录'):'';
-     return equipmentRecord(t.equipment,t.content,['计划 '+t.due,deadline,handoffAssignee(t),t.category],label,btn('pm-task',t.id,'查看'),late?'pm-late':equipmentStatusTone(t));
-    }).join('');
-    if(pmView==='tasks'){
+     return equipmentRecord(t.equipment,t.content,['计划 '+t.due,deadline,
+      closed && t.verified?'验收 '+businessTime(t.verified):'',handoffAssignee(t),t.category],
+      label,btn('pm-task',t.id,'查看'),late?'pm-late':equipmentStatusTone(t));
+    }),closed?historyYear+' 年暂无已关闭任务':'当前范围内暂无待办任务');
+    if(!closed) {
      const future=futureTasks();
-     if(future?.length) body+='<h3 class="pm-forecast-title">'+(month?'预计维护':'下周预计维护')+'</h3>'+
-      future.map(t=>equipmentRecord(t.equipment,t.content,[t.due,t.category],'计划中','')).join('');
+     if(future.length) forecast=`<section class="pm-forecast" aria-labelledby="forecast-title">
+      <header>${navIcon('maintenance')}<h3 id="forecast-title">${month?'预计维护':'下周预计维护'}</h3><span>${future.length} 项</span></header>
+      ${future.map(t=>`<article><time datetime="${esc(t.due)}">${esc(t.due)}</time>
+       <div><strong>${esc(t.equipment)}</strong><small>${esc(t.category)}</small></div><p>${esc(t.content)}</p></article>`).join('')}
+     </section>`;
     }
    }
    const filters=Object.entries(tabs).map(([k,v])=>`<button data-pm-view="${k}" aria-pressed="${k===pmView}">${v}</button>`).join('');
-   const reportControls=yearTools('pm-year',years,historyYear,btn('pm-print-year',0,'导出年度记录'));
-   let scope='';
-   if(pmView==='tasks') scope=`<div class="pm-scope"><label>计划月份<input autocomplete="off" id="pm-month" type="month" value="${esc(month)}"></label>${month?`<label>具体日期<input autocomplete="off" id="pm-date" type="date" value="${esc(date)}" min="${month}-01" max="${new Date(Date.UTC(+month.slice(0,4),+month.slice(5),0)).toISOString().slice(0,10)}"></label><button data-week>返回本周</button>`:`<small>本周截至 ${data.week_end} · 含往期未结任务</small>`}</div>`;
+   const reportControls=yearTools('pm-year',years,historyYear,'<button data-pm-print-year aria-label="导出年度记录">导出年度<span>记录</span></button>');
+   const scope=pmView==='tasks'?taskScope():'';
    const scopedExport=pmView==='plans'?'<button data-print-plans>导出维护计划</button>':
-    pmView==='tasks'?`<button data-print-tasks ${month && !forecastReady?'disabled':''}>导出当前清单</button>`:'';
-   panel.innerHTML=equipmentToolbar('维护任务',filters,scopedExport+reportControls)+scope+esc(forecastError)+(body||'<p class="empty">暂无记录</p>');
+    pmView==='tasks'?`<button data-print-tasks aria-label="导出当前清单" ${month && !forecastReady?'disabled':''}>导出<span>当前</span>清单</button>`:'';
+   panel.innerHTML=equipmentToolbar('维护任务',filters,scopedExport+reportControls)+scope+esc(forecastError)+body;
+   panel.parentElement.querySelector('.pm-forecast')?.remove();
+   if(forecast) panel.insertAdjacentHTML('afterend',forecast);
    enhanceLotPickers(panel);
   }
-  panel.onchange=async e=>{
+  async function selectMonth(selected) {
+   const revision=++request;
+   month=selected; date=''; predictions=[]; forecastError=''; forecastReady=false;
+   draw();
+   if(!selected) return;
+   try {
+    const rows=await api('maintenance-forecast?month='+selected);
+    if(request!==revision) return;
+    predictions=rows; forecastReady=true;
+   } catch(error) {
+    if(request!==revision) return;
+    forecastError=error.message;
+   }
+   if(panel.isConnected) draw();
+  }
+  panel.onchange=e=>{
    if(e.target.id==='pm-year'){historyYear=e.target.value;draw();}
    if(e.target.id==='pm-date'){date=e.target.value;draw();}
    if(e.target.id==='pm-month'){
-    const revision=++request;
-    month=e.target.value;date='';predictions=[];forecastError='';forecastReady=false;draw();
-    if(!month)return;
-    const selected=month;
-    try {const rows=await api('maintenance-forecast?month='+selected);if(request===revision){predictions=rows;forecastReady=true;}}
-    catch(error){if(request===revision) forecastError=error.message;}
-    if(panel.isConnected && selected===month) draw();
+    if(!e.target.value) { e.target.value=month; return; }
+    selectMonth(e.target.value);
    }
   };
   panel.onclick=e=>{
    const b=e.target.closest('button'); if(!b) return;
    const d=b.dataset;
-   if(d.week!==undefined){request++;month='';date='';forecastError='';draw();return;}
+   if(d.week!==undefined && month) return selectMonth('');
+   if(d.month!==undefined && !month) return selectMonth(today.slice(0,7));
    if(d.pmView){pmView=d.pmView;draw();return;}
    if(d.printPlans!==undefined){
     return equipmentTableExport('维护计划 / Maintenance plans',activePlans,[
