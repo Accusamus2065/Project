@@ -11,13 +11,32 @@ import secrets
 import sqlite3
 import time
 from contextlib import closing
+from functools import lru_cache
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 from urllib.parse import parse_qs, urlparse
 from . import service_history, core, monthly, audit_log, purchasing, repairs, maintenance, external_maintenance
 
 WEB = Path(__file__).with_name("web")
+
+
+class PreviewServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # The loopback preview needs no reverse DNS lookup, even when offline.
+        if self.server_address[0] != "127.0.0.1":
+            return super().server_bind()
+        TCPServer.server_bind(self)
+        self.server_name = "localhost"
+        self.server_port = self.server_address[1]
+
+
+@lru_cache(maxsize=16)
+def _asset(path, version):
+    """Cache public files only. A changed file identity or timestamp forces a reload."""
+    body = path.read_bytes()
+    return body, '"' + hashlib.sha256(body).hexdigest() + '"'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -114,8 +133,9 @@ class Handler(BaseHTTPRequestHandler):
                 "png": "image/png",
                 "webmanifest": "application/manifest+json",
             }[name.split(".")[-1]]
-            body = (WEB / name).read_bytes()
-            etag = '"' + hashlib.sha256(body).hexdigest() + '"'
+            path = WEB / name
+            stat = path.stat()
+            body, etag = _asset(path, (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns))
             # Revalidate on every visit: reuse unchanged assets without serving old code.
             matches = [value.strip().removeprefix("W/") for value in
                        self.headers.get("If-None-Match", "").split(",")]
@@ -220,8 +240,8 @@ class Handler(BaseHTTPRequestHandler):
                 db.execute("BEGIN")
                 if parsed.path == "/api/report-correction":
                     return self.send(200, core.report_correction(db, user, day))
-                data = core.state(db, user, day)
                 if parsed.path == "/api/state":
+                    data = core.state(db, user, day)
                     data["csrf"] = session["csrf"]
                     return self.send(200, data)
                 if parsed.path == "/api/export":
@@ -246,15 +266,7 @@ class Handler(BaseHTTPRequestHandler):
                         ]
                     )
 
-                    def safe(v):
-                        return (
-                            "'" + v
-                            if isinstance(v, str)
-                            and v.lstrip().startswith(("=", "+", "-", "@", "\t", "\r"))
-                            else v
-                        )
-
-                    for r in data["reports"]:
+                    for r in core.report_rows(db, day, core.inventory(db, day)):
                         suffix = [
                             r["minutes"] / 60,
                             f"{r['amount']/100:.2f}",
@@ -264,7 +276,7 @@ class Handler(BaseHTTPRequestHandler):
                         for p in r["pieces"]:
                             writer.writerow(
                                 [
-                                    safe(v)
+                                    monthly.csv_cell(v)
                                     for v in [
                                         day,
                                         r["name"],
@@ -287,7 +299,7 @@ class Handler(BaseHTTPRequestHandler):
                             elapsed += t["minutes"]
                             writer.writerow(
                                 [
-                                    safe(v)
+                                    monthly.csv_cell(v)
                                     for v in [
                                         day,
                                         r["name"],
@@ -521,7 +533,7 @@ def main():
             raise SystemExit(
                 "Run python3 -m harvest.server --init-admin first, or use --demo."
             )
-    server = ThreadingHTTPServer((args.host, args.port), Handler)
+    server = PreviewServer((args.host, args.port), Handler)
     server.database, server.demo = path, args.demo
     server.origin = os.environ.get("HARVEST_ORIGIN")
     server.secure = os.environ.get("HARVEST_SECURE_COOKIE") == "1"

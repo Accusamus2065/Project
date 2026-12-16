@@ -31,6 +31,23 @@ class ProductionTests(unittest.TestCase):
         body = b''.join(self.app(env, lambda status, values: result.extend([status, dict(values)])))
         return result[0], result[1], body
 
+    def test_asset_cache_revalidates_after_same_size_replacement(self):
+        root = Path(self.temp.name)
+        asset = root / 'app.js'
+        asset.write_bytes(b'first')
+        with patch('harvest.server.WEB', root):
+            _, headers, body = self.request('/app.js')
+            self.assertEqual(body, b'first')
+            tag = headers['ETag']
+            self.assertTrue(self.request('/app.js', HTTP_IF_NONE_MATCH=tag)[0].startswith('304'))
+            replacement = root / 'new.js'
+            replacement.write_bytes(b'other')
+            replacement.replace(asset)
+            status, headers, body = self.request('/app.js', HTTP_IF_NONE_MATCH=tag)
+            self.assertTrue(status.startswith('200'))
+            self.assertNotEqual(headers['ETag'], tag)
+            self.assertEqual(body, b'other')
+
     def test_bootstrap_is_idempotent_and_requires_password(self):
         prepare({**self.env, 'HARVEST_ADMIN_PASSWORD':'ChangedPassword123!'})
         with closing(core.connect(self.config.database)) as db:

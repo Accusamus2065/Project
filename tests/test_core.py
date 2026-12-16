@@ -4,6 +4,7 @@ import json
 import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from harvest import core
 
@@ -48,7 +49,7 @@ class BusinessRules(unittest.TestCase):
         self.run_action(self.worker,'report',self.report())
         r=core.state(self.db,self.worker,self.day)['reports'][0]
         self.assertEqual((r['amount'],r['minutes']),(12604,480))
-        with core.connect(self.path) as db:self.assertEqual(db.execute('SELECT amount FROM reports').fetchone()[0],12604)
+        with closing(core.connect(self.path)) as db, db:self.assertEqual(db.execute('SELECT amount FROM reports').fetchone()[0],12604)
     def test_daily_intake_not_cumulative_and_multiple_workers(self):
         with workday(self.yesterday):
             self.run_action(self.worker,'report',self.report(date=self.yesterday))
@@ -203,7 +204,7 @@ class Migration(unittest.TestCase):
             db.execute("INSERT INTO sessions VALUES('token',1,'csrf',9999999999)")
             db.commit();db.close()
             core.initialize(path);core.initialize(path)
-            with core.connect(path) as db:
+            with closing(core.connect(path)) as db, db:
                 self.assertEqual(db.execute('SELECT COUNT(*) FROM products').fetchone()[0],1)
                 self.assertEqual(db.execute('SELECT stage FROM products').fetchone()[0],'finished')
                 self.assertEqual(db.execute('SELECT amount FROM reports').fetchone()[0],662)

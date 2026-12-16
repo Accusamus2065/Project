@@ -6,6 +6,7 @@ import datetime as dt
 import io
 import json
 import re
+from collections import defaultdict
 from decimal import Decimal, ROUND_HALF_UP
 from . import core
 
@@ -17,6 +18,40 @@ def decimal(value, scale=1):
         ),
         ".2f",
     )
+
+
+class _EmployeeTotal:
+    def __init__(self):
+        self.days = self.minutes = self.amount = 0
+        self.timed_minutes = self.piece_amount = self.unresolved = 0
+        self.quantities = defaultdict(int)
+
+
+def _employee_totals(db, days):
+    labels = dict(harvest='采摘', pack='分包', seal='封膜', semi='半成品', finished='成品')
+    orders = dict(harvest=1, pack=2, seal=3, finished=4, semi=5)
+    totals = defaultdict(_EmployeeTotal)
+    for day in days:
+        statuses = {p["id"]: p["status"] for p in core.inventory(db, day)}
+        for report in db.execute(
+            "SELECT user_id,minutes,amount,timed,pieces FROM reports WHERE date=? ORDER BY id", (day,)
+        ):
+            total = totals[report["user_id"]]
+            total.days += 1
+            total.minutes += report["minutes"]
+            total.amount += report["amount"]
+            total.timed_minutes += sum(t["minutes"] for t in json.loads(report["timed"]))
+            unresolved = False
+            for piece in json.loads(report["pieces"]):
+                stage = piece.get("process") or piece.get("stage", "finished")
+                label = piece.get("step_name") or labels[stage]
+                order = piece.get("step_order") or orders.get(stage, 6)
+                total.quantities[order, label, piece["unit"]] += piece["quantity"]
+                total.piece_amount += piece["price"] * piece["quantity"]
+                if statuses.get(piece["product_id"]) not in ("passed", "na"):
+                    unresolved = True
+            total.unresolved += int(unresolved)
+    return totals
 
 
 def build(db, user, month, kind, start_date=None, end_date=None):
@@ -49,23 +84,14 @@ def build(db, user, month, kind, start_date=None, end_date=None):
         return purchasing.report(db,month,begin,end,last>today)
     if kind not in ("employees", "products"):
         raise core.RuleError("报表类型无效")
-    reports = db.execute(
-        "SELECT * FROM reports WHERE date BETWEEN ? AND ? ORDER BY date,id",
-        (begin, end),
-    ).fetchall()
-    days = {r["date"] for r in reports}
-    days.update(
-        r[0]
-        for r in db.execute(
-            "SELECT date FROM intake_counts WHERE date BETWEEN ? AND ? UNION SELECT date FROM direct_sales WHERE date BETWEEN ? AND ?",
-            (begin, end, begin, end),
-        )
-    )
-    inventory = {day: core.inventory(db, day) for day in sorted(days)}
-    status_by_day = {
-        day: {p["id"]: p["status"] for p in rows} for day, rows in inventory.items()
-    }
+    # Keep only one day's reconciliation in memory, even for annual exports.
+    days = [row[0] for row in db.execute("""
+        SELECT date FROM reports WHERE date BETWEEN ? AND ?
+        UNION SELECT date FROM intake_counts WHERE date BETWEEN ? AND ?
+        UNION SELECT date FROM direct_sales WHERE date BETWEEN ? AND ?
+        ORDER BY date""", (begin, end) * 3)]
     if kind == "employees":
+        totals = _employee_totals(db, days)
         title = "员工月度核算"
         columns = [
             "月份",
@@ -86,51 +112,32 @@ def build(db, user, month, kind, start_date=None, end_date=None):
         for u in db.execute(
             "SELECT id,name,username,role FROM users WHERE role!='checker' ORDER BY id"
         ):
-            own = [r for r in reports if r["user_id"] == u["id"]]
-            if u["role"] == "manager" and not own:
+            total = totals[u["id"]]
+            if u["role"] == "manager" and not total.days:
                 continue
-            piece_amount = timed_minutes = unresolved = 0
-            quantities = {}
-            for r in own:
-                pieces = json.loads(r["pieces"])
-                piece_amount += sum(p["price"] * p["quantity"] for p in pieces)
-                for p in pieces:
-                    stage=p.get("process") or p.get("stage", "finished")
-                    label=p.get('step_name') or dict(harvest='采摘',pack='分包',seal='封膜',semi='半成品',finished='成品')[stage]
-                    order=p.get('step_order') or dict(harvest=1,pack=2,seal=3,finished=4,semi=5).get(stage,6)
-                    key = (order, label, p["unit"])
-                    quantities[key] = quantities.get(key, 0) + p["quantity"]
-                timed_minutes += sum(t["minutes"] for t in json.loads(r["timed"]))
-                unresolved += int(
-                    any(
-                        status_by_day[r["date"]].get(p["product_id"]) not in ("passed", "na")
-                        for p in pieces
-                    )
-                )
             quantity = (
                 "；".join(
                     f"{label} {qty} {unit}"
-                    for (order, label, unit), qty in sorted(quantities.items())
+                    for (order, label, unit), qty in sorted(total.quantities.items())
                 )
                 or "—"
             )
-            minutes = sum(r["minutes"] for r in own)
-            amount = sum(r["amount"] for r in own)
+            minutes, amount = total.minutes, total.amount
             rows.append(
                 [
                     month,
                     u["name"],
                     u["username"],
-                    len(own),
+                    total.days,
                     quantity,
-                    decimal(minutes - timed_minutes, 60),
-                    decimal(timed_minutes, 60),
+                    decimal(minutes - total.timed_minutes, 60),
+                    decimal(total.timed_minutes, 60),
                     decimal(minutes, 60),
-                    decimal(piece_amount, 100),
-                    decimal(amount - piece_amount, 100),
+                    decimal(total.piece_amount, 100),
+                    decimal(amount - total.piece_amount, 100),
                     decimal(amount, 100),
                     decimal(Decimal(amount) * 60, minutes * 100) if minutes else "",
-                    unresolved,
+                    total.unresolved,
                 ]
             )
         note = "成品与半成品的计件绩效都计入；不同工序和单位的工作量分开列出，历史记录保留原分类。按员工汇总已提交日报；未提交日期不推算工时。产值沿用提交时价格，供工资核算参考，不含加班规则、扣款或其他工资项目。待核对数按日报计数。"
@@ -153,8 +160,8 @@ def build(db, user, month, kind, start_date=None, end_date=None):
             "核对状态",
         ]
         groups = {}
-        for day, items in inventory.items():
-            for p in items:
+        for day in days:
+            for p in core.inventory(db, day):
                 if p["stage"] != "finished":
                     continue
                 if (
@@ -234,18 +241,19 @@ def build(db, user, month, kind, start_date=None, end_date=None):
     }
 
 
+def csv_cell(value):
+    return (
+        "'" + value
+        if isinstance(value, str)
+        and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r"))
+        else value
+    )
+
+
 def to_csv(report):
     stream = io.StringIO()
     writer = csv.writer(stream)
 
-    def safe(value):
-        return (
-            "'" + value
-            if isinstance(value, str)
-            and value.lstrip().startswith(("=", "+", "-", "@", "\t", "\r"))
-            else value
-        )
-
     writer.writerow(report["columns"])
-    writer.writerows([[safe(v) for v in row] for row in report["rows"]])
+    writer.writerows([csv_cell(v) for v in row] for row in report["rows"])
     return ("\ufeff" + stream.getvalue()).encode("utf-8")

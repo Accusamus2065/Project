@@ -5,10 +5,10 @@ import json
 import tempfile
 import threading
 import unittest
+from contextlib import closing
 from pathlib import Path
-from http.server import ThreadingHTTPServer
 from harvest import core
-from harvest.server import Handler
+from harvest.server import Handler, PreviewServer
 
 class HTTPWorkflow(unittest.TestCase):
     @classmethod
@@ -16,11 +16,11 @@ class HTTPWorkflow(unittest.TestCase):
         cls.temp=tempfile.TemporaryDirectory()
         path=Path(cls.temp.name)/'http.db';core.initialize(path)
         hashed=core.password_hash('TestPassword123!')
-        with core.connect(path) as db:
+        with closing(core.connect(path)) as db, db:
             for name,role in [('boss','manager'),('worker','employee'),('counter','checker')]:
                 db.execute('INSERT INTO users(username,name,role,rate,password) VALUES(?,?,?,?,?)',(name,name,role,1760,hashed))
             db.execute('INSERT INTO products(product,price,start_date) VALUES(?,?,?)',('三磅香菇',106,dt.date.today().isoformat()))
-        cls.server=ThreadingHTTPServer(('127.0.0.1',0),Handler)
+        cls.server=PreviewServer(('127.0.0.1',0),Handler)
         cls.server.database=path;cls.server.demo=False;cls.server.secure=False;cls.server.origin=None
         cls.thread=threading.Thread(target=cls.server.serve_forever,daemon=True);cls.thread.start()
     @classmethod
@@ -60,7 +60,7 @@ class HTTPWorkflow(unittest.TestCase):
         self.assertEqual(self.request('/api/login',{'username':'boss','password':'TestPassword123!'},origin='https://evil.example')[0],403)
     def test_count_permission_updates_existing_session(self):
         boss, token = self.login('boss')
-        with core.connect(self.server.database) as db:
+        with closing(core.connect(self.server.database)) as db, db:
             uid = db.execute("INSERT INTO users(username,name,role,rate,password) VALUES(?,?,?,?,?)", ('dual','dual','employee',2000,core.password_hash('TestPassword123!'))).lastrowid
         employee, csrf = self.login('dual')
         for allowed in (1, 0):

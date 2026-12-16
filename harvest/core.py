@@ -6,6 +6,7 @@ import hmac
 import json
 import os
 import sqlite3
+from contextlib import closing
 from decimal import Decimal, DecimalException, Inexact, localcontext, ROUND_HALF_UP
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -24,7 +25,7 @@ def connect(path):
 
 def initialize(path):
     Path(path).parent.mkdir(parents=True, exist_ok=True)
-    with connect(path) as db:
+    with closing(connect(path)) as db, db:
         db.executescript(Path(__file__).with_name("schema.sql").read_text())
         columns = {r["name"] for r in db.execute("PRAGMA table_info(lots)")}
         if "deleted" not in columns:
@@ -177,12 +178,20 @@ def manager(user):
         raise RuleError("此操作需要经理权限")
 
 
-def _work_items(db, day):
+def _process_edges(db, day):
+    from . import product_flows
+    legacy = [tuple(row) for row in db.execute(
+        "SELECT source_id,target_id FROM process_links WHERE start_date<=? "
+        "UNION SELECT pack_id,seal_id FROM product_workflows WHERE start_date<=?", (day, day))]
+    return list(set(legacy + product_flows.edges(db, day)))
+
+
+def _work_items(db, day, edges):
     """Compare only this day's reported production with independently counted intake."""
     reports = db.execute(
-        "SELECT r.*,u.name FROM reports r JOIN users u ON u.id=r.user_id WHERE date=? ORDER BY r.id",
+        "SELECT r.id,r.pieces,u.name FROM reports r JOIN users u ON u.id=r.user_id WHERE date=? ORDER BY r.id",
         (day,),
-    ).fetchall()
+    )
     # Retiring a finished item must not hide unresolved packing from prior days.
     # Parse each report once; retain report order for reconciliation signatures.
     contributors_by_product = {}
@@ -203,15 +212,7 @@ def _work_items(db, day):
     sales = {r["product_id"]: r for r in db.execute(
         "SELECT s.*,u.name AS recorder FROM direct_sales s JOIN users u ON u.id=s.actor WHERE date=?", (day,)
     )}
-    from . import product_flows
-    pending_targets = {
-        target for source, target in db.execute(
-            "SELECT source_id,target_id FROM process_links WHERE start_date<=? "
-            "UNION SELECT pack_id,seal_id FROM product_workflows WHERE start_date<=?",
-            (day, day),
-        ) if source in reported_ids
-    }
-    pending_targets.update(target for source,target in product_flows.edges(db,day) if source in reported_ids)
+    pending_targets = {target for source, target in edges if source in reported_ids}
     settings = {r['product_id']: bool(r['enabled']) for r in db.execute(
         'SELECT * FROM counting_settings WHERE date<=? ORDER BY date', (day,))}
     result = []
@@ -261,7 +262,7 @@ def _work_items(db, day):
                 "contributors": contributors,
             }
         )
-    return result
+    return result, counts
 
 
 def finished_name(product):
@@ -272,9 +273,14 @@ def finished_name(product):
 
 
 def inventory(db, day):
-    items = _work_items(db,day)
+    return _inventory_with_checks(db, day)[0]
+
+
+def _inventory_with_checks(db, day):
+    edges = _process_edges(db, day)
+    items, counts = _work_items(db, day, edges)
     by_id = {p['id']:p for p in items}
-    checks = process_checks(db,day,items)
+    checks = _checks(db, by_id, edges)
     for p in items:
         p['finished_name'] = finished_name(p)
         p['process_check'] = None
@@ -290,7 +296,7 @@ def inventory(db, day):
             p['process_check'] = check
             signature_data = [(i,by_id[i]['signature']) for i in check['source_ids']+check['target_ids'] if i in by_id]
             p['signature'] = hashlib.sha256(json.dumps(signature_data).encode()).hexdigest()
-            count = db.execute('SELECT signature FROM intake_counts WHERE product_id=? AND date=?',(tid,day)).fetchone()
+            count = counts.get(tid)
             p['intake_status'] = 'pending' if not count else 'stale' if count['signature']!=p['signature'] else 'passed' if p['difference']==0 else 'mismatch'
             # A process discrepancy is visible even before a physical count exists.
             p['status'] = 'mismatch' if check['difference'] else p['intake_status']
@@ -317,29 +323,37 @@ def inventory(db, day):
             if sid in by_id:
                 own = by_id[sid]['status'] if by_id[sid]['count_enabled'] else 'passed'
                 by_id[sid]['status'] = next((v for v in ('mismatch','stale','pending') if v in (own,linked_status)), 'passed')
-    return items
+    return items, checks
 
 
 def process_checks(db, day, inv=None):
     """Same-day employee totals; independent of physical intake checks."""
-    items = {r["id"]: r for r in (_work_items(db, day) if inv is None else inv)}
-    edges = [tuple(r) for r in db.execute(
-        "SELECT source_id,target_id FROM process_links WHERE start_date<=? UNION SELECT pack_id,seal_id FROM product_workflows WHERE start_date<=?", (day,day))]
-    from . import product_flows
-    edges = list(set(edges + product_flows.edges(db,day)))
-    # Shared work is a graph: sum each physical work item once per component.
-    groups = []
-    for source,target in edges:
-        connected = [g for g in groups if source in g or target in g]
-        group = {source,target}
-        for old in connected:
-            group.update(old)
-            groups.remove(old)
-        groups.append(group)
+    edges = _process_edges(db, day)
+    if inv is None:
+        inv, _ = _work_items(db, day, edges)
+    return _checks(db, {row["id"]: row for row in inv}, edges)
+
+
+def _checks(db, items, edges):
+    # Preserve component order (last edge wins) and count shared work only once.
+    groups = {}
+    owner = {}
+    all_sources = set()
+    all_targets = set()
+    for index, (source, target) in enumerate(edges):
+        all_sources.add(source)
+        all_targets.add(target)
+        connected = {owner[i] for i in (source, target) if i in owner}
+        group = {source, target}
+        for old in sorted(connected):
+            group.update(groups.pop(old))
+        groups[index] = group
+        for i in group:
+            owner[i] = index
     result = []
-    for group in groups:
-        sources = sorted({a for a,b in edges if a in group})
-        targets = sorted({b for a,b in edges if b in group})
+    for group in groups.values():
+        sources = sorted(group & all_sources)
+        targets = sorted(group & all_targets)
         present = [items[i] for i in group if i in items]
         if not present:
             continue
@@ -1037,6 +1051,7 @@ def report_rows(db, day, inv, *, user_id=None, employees_only=False):
         params.append(user_id)
     if employees_only:
         query += " AND u.role='employee'"
+    status_by_id = {item["id"]: item["status"] for item in inv}
     reports = []
     for r in db.execute(query + " ORDER BY r.id", params):
         r = dict(r)
@@ -1046,11 +1061,8 @@ def report_rows(db, day, inv, *, user_id=None, employees_only=False):
                 p["lot_number"] = canonical_lot(p["lot_number"])
             p.pop("code", None)
             p.pop("lot_id", None)
-        statuses = [
-            i["status"]
-            for i in inv
-            if i["id"] in [p["product_id"] for p in r["pieces"]]
-        ]
+        statuses = {status_by_id[p["product_id"]] for p in r["pieces"]
+                    if p["product_id"] in status_by_id}
         r["status"] = (
             next(
                 (s for s in ("mismatch", "stale", "pending") if s in statuses), "passed"
@@ -1077,7 +1089,7 @@ def report_correction(db, actor, day):
 
 def state(db, user, day):
     is_manager = user["role"] == "manager"
-    inv = inventory(db, day)
+    inv, checks = _inventory_with_checks(db, day)
     public_user = {k: user[k] for k in ("id", "name", "username", "role", "rate")}
     from . import purchasing
     from . import repairs
@@ -1111,7 +1123,7 @@ def state(db, user, day):
         **({"backup": backup.public_status(database)} if is_manager and database else {}),
         "product_flows": product_flows.listing(db) if is_manager else [],
         "workflows": [dict(r) for r in db.execute("SELECT * FROM product_workflows ORDER BY id")] if is_manager else [],
-        "process_checks": process_checks(db, day, inv) if is_manager else [],
+        "process_checks": checks if is_manager else [],
         "process_links": (
             [
                 dict(r)
