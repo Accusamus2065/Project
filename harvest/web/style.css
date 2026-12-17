@@ -2328,6 +2328,18 @@ select:disabled{opacity:.6}.lot-chevron{width:8px;height:8px;margin-right:6px;fl
 #modal h4 { margin-bottom:6px; }
 @media(max-width:760px) { .export-controls { grid-template-columns:1fr 1fr; } .manager-intake .intake-metrics { grid-template-columns:repeat(3,minmax(0,1fr)); gap:16px; } .recheck-person { flex-wrap:wrap; } }
 
+/* A portrait tablet still has the sidebar. Give the five figures their own row. */
+@media (min-width:761px) and (max-width:960px) {
+ .manager-intake .intake-row { grid-template-columns:minmax(0,1fr) auto; gap:16px; }
+ .manager-intake .intake-actions { grid-area:1/2; }
+ .manager-intake .intake-metrics { grid-column:1/-1; }
+ .manager-intake .intake-metrics small { min-height:0; }
+ .checker-intake .intake-row { grid-template-columns:minmax(0,1fr) 110px; }
+ .checker-intake .intake-actions { grid-column:1/-1; flex-wrap:wrap; }
+}
+.intake-metrics strong { overflow-wrap:anywhere; }
+.intake-rows .intake-identity { min-width:0; overflow-wrap:anywhere; }
+
 /* User-entered long names must wrap without widening phone screens. */
 .card-head > div { min-width:0; }
 .card-head h2, .modal-title h2, .detail-list { overflow-wrap:anywhere; }
@@ -2438,7 +2450,7 @@ input::placeholder, textarea::placeholder { font-weight:400; }
 .audit-card .audit-page-head { margin:14px 0; }
 
 /* One accessible picker for every ordinary select; date/month inputs remain native. */
-.picker-native { position:absolute!important; width:1px!important; height:1px!important; padding:0!important; margin:0!important; opacity:0; clip-path:inset(50%); pointer-events:none; }
+.picker-native { position:absolute!important; min-width:0!important; width:1px!important; height:1px!important; padding:0!important; margin:0!important; opacity:0; clip-path:inset(50%); pointer-events:none; }
 .lot-picker[hidden] { display:none!important; }
 .lot-picker { min-width:0; width:100%; }
 .standard-picker { grid-column:auto; grid-row:auto; }
@@ -3429,6 +3441,7 @@ input::placeholder, textarea::placeholder { font-weight:400; }
  .has-calendar input:is([type=date],[type=datetime-local],[type=month]):hover { border-color:#84a78a; }
  .has-calendar input[aria-expanded=true] { border-color:#42805a; box-shadow:0 0 0 3px #43855519; }
  .has-calendar .date-control input { width:168px; }
+ @media (min-width:701px) { .heading .date-control:has(#work-date) { flex:none; } }
  .has-calendar .pm-scope input { max-width:100%; }
  .has-calendar .pm-scope label { min-width:0; gap:8px; white-space:nowrap; }
  .has-calendar label:has(>input[type=datetime-local]) { grid-column:1/-1; }
@@ -3700,19 +3713,23 @@ input::placeholder, textarea::placeholder { font-weight:400; }
 .report-highlights strong { color:#203e33; font-size:16px; font-weight:600; overflow-wrap:anywhere; }
 .report-highlights > div:first-child strong { color:var(--green); }
 @container record-page (max-width:740px) {
-    .report-name { display:grid; grid-template-columns:auto 1fr; flex:1; }
+    .report-toolbar { display:grid; grid-template-columns:auto minmax(0,1fr) auto; gap:5px; }
+    .report-name { display:contents; }
+    .report-name h2 { overflow-wrap:anywhere; }
+    #monthly-download { grid-area:1/3; }
     #report-period { grid-column:1/-1; margin:0; font-size:12px; }
     .report-highlights { gap:8px 16px; }
     .report-highlights > div:nth-child(n) { padding:0; border:0; gap:5px; }
     .report-highlights strong { font-size:15px; }
 }
 @container record-page (max-width:480px) {
-    .report-toolbar { align-items:flex-start; }
-    .report-name { display:flex; flex:1 1 100%; padding-top:2px; }
-    #report-period { width:100%; margin-top:5px; }
-    .report-toolbar #monthly-download { position:absolute; right:0; top:0; }
-    .report-name h2 { max-width:calc(100% - 154px); overflow-wrap:anywhere; }
     .report-highlights > div:nth-child(n) { flex-direction:column; gap:3px; }
+}
+@container record-page (max-width:340px) {
+    .report-toolbar { grid-template-columns:auto 1fr; }
+    #monthly-download { grid-area:3/1/4/-1; justify-content:center; margin-top:6px; }
+    .staff-tools .staff-search { flex-basis:100%; }
+    .staff-tools #add-user { width:100%; }
 }
 .export-preview .report-table { width:100%; max-height:65vh; }
 .export-preview .report-table table { min-width:100%; }
@@ -3783,7 +3800,7 @@ input::placeholder, textarea::placeholder { font-weight:400; }
 }
 @container record-page (max-width:360px) {
     .report-kinds button svg { display:none; }
-    .audit-card .audit-filters,.export-layout .export-controls,.export-layout .export-controls[data-period=range] { grid-template-columns:1fr; }
+    .audit-card .audit-filters,.export-layout .export-controls,.export-layout .export-controls[data-period=range] { grid-template-columns:minmax(0,1fr); }
     .audit-pagination { gap:6px; }
     .audit-pagination button { padding:10px; }
 }
@@ -3906,4 +3923,19 @@ input::placeholder, textarea::placeholder { font-weight:400; }
     .staff-table td[data-label] { grid-column:1/-1; }
     #add-user { padding:10px; }
     .staff-search input { font-size:13px; }
+}
+
+
+/* Keep full dates and month names visible in split views and on phones. */
+@container record-page (max-width:465px) {
+    .export-layout .export-controls[data-period=month] { grid-template-columns:minmax(0,1fr); }
+}
+@media screen and (pointer:coarse) {
+    .staff-search input,.catalog-search input,.audit-filters input,.export-controls input { font-size:16px; }
+    .report-name #report-info { width:42px; height:44px; }
+    .batch-links .batch-item button { min-height:44px; }
+}
+@media screen and (max-height:520px) {
+    .nebo-calendar,#rates-picker { max-height:calc(100dvh - 20px); overflow-y:auto; }
+    dialog[open] { max-height:calc(100dvh - 16px); overflow-y:auto; }
 }
