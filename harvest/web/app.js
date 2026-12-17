@@ -53,6 +53,10 @@ function login() { app.innerHTML = `<div class="login"><aside class="login-aside
 const navItems = [['entry', '＋', '工作录入'], ['overview', '▦', '每日总览'], ['inventory', '▤', '入库核对'], ['lots', '▧', '产品与单价'], ['users', '♙', '员工管理'], ['batchSearch', '⌕', '批号追溯'], ['purchases', '', '采购管理'], ['repairs', '', '维护和维修'], ['exports', '↓', '报表导出'], ['backups', '▣', '备份状态'], ['audit', '≡', '操作记录']];
 function navIcon(id) {
     const paths = {
+        refresh:'<path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/>',
+        clock:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+        next:'<path d="m9 6 6 6-6 6"/>',
+        back:'<path d="M20 12H4m6-6-6 6 6 6"/>',
         maintenance:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18m-14 5 3 3 6-6"/>',
         external:'<path d="M3 5h11v12H3zm11 4h4l3 4v4h-7"/><circle cx="6" cy="18" r="2"/><circle cx="18" cy="18" r="2"/>',
         repairs:'<path d="m4 20 8-8a6 6 0 0 1 7-8l-4 4 2 2 4-4a6 6 0 0 1-7 8l-8 8z"/>', purchases:'<path d="M3 4h2l2 12h12l2-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/>', batchSearch: '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/>', entry: '<path d="M12 5v14M5 12h14"/>', overview: '<path d="M4 19V5M4 19h16M9 15v-4M14 15V7M19 15v-7"/>', inventory: '<path d="m3 7 9-4 9 4v10l-9 4-9-4Z M3 7l9 4 9-4M12 11v10"/>', lots: '<path d="M3 11V4h7l11 11-7 7Z"/><circle cx="7.5" cy="8" r="1"/>', users: '<circle cx="9" cy="8" r="3"/><path d="M3 20v-2a6 6 0 0 1 12 0v2M16 5a3 3 0 0 1 0 6M18 14a5 5 0 0 1 3 4v2"/>', exports: '<path d="M12 3v15m-6-6 6 6 6-6M5 21h14"/>', backups: '<path d="m12 3 8 3v6c0 5-8 9-8 9S4 17 4 12V6Z"/><path d="m8 12 3 3 5-6"/>', audit: '<path d="M7 3h10v4H7zM7 5H4v16h16V5h-3M8 12h8M8 16h6"/>' };
@@ -640,7 +644,68 @@ function correctionPermission(u={role:'employee'}) {
  if (u.role !== 'employee') return '';
  return `<label>工作记录补录与代改<select name="can_correct_reports"><option value="0" ${u.can_correct_reports?'':'selected'}>关闭</option><option value="1" ${u.can_correct_reports?'selected':''}>允许</option></select><small>可查看员工当天的工作明细与金额，并代为补录或修改。</small></label>`;
 }
-function users() { content(heading('员工与时薪', '管理员工账号、时薪和业务权限。', '<button class="primary" id="add-user">＋ 添加账号</button>') + `<section class="card"><div class="table-wrap"><table><thead><tr><th>姓名</th><th>登录账号</th><th>角色</th><th>计时时薪</th><th>点货权限</th><th>采购权限</th><th>补录与代改</th><th></th></tr></thead><tbody>${state.users.filter(u => !u.deleted).map(u => `<tr><td><strong>${esc(u.name)}</strong></td><td>${esc(u.username)}</td><td>${u.role === 'manager' ? '经理' : u.role === 'checker' ? '点货员' : '员工'}</td><td>${cash(u.rate)} / 小时</td><td>${u.role!=='employee'||u.can_count?'已开启':'未开启'}</td><td>${purchaseLevelLabels[u.purchase_level] || purchaseLevelLabels.none}</td><td>${u.role==='manager'||u.can_correct_reports?'允许':'关闭'}</td><td class="user-actions-cell"><div class="user-actions"><button class="quiet" data-user="${u.id}">编辑</button>${u.id !== state.user.id ? `<button class="quiet danger" data-delete-user="${u.id}">删除</button>` : '<button type="button" class="quiet current-account" disabled title="不能删除当前登录账号，请由另一位经理操作">删除</button>'}</div></td></tr>`).join('')}</tbody></table></div></section>`); document.querySelectorAll('[data-delete-user]').forEach(b => b.onclick = () => deleteUser(+b.dataset.deleteUser)); document.querySelector('#add-user').onclick = () => {
+function accountIdentity(name, username) {
+ const initial = Array.from(name.trim())[0] || '用';
+ return `<div class="account-identity"><span aria-hidden="true">${esc(initial)}</span>
+   <div><strong>${esc(name)}</strong><small>${esc(username)}</small></div></div>`;
+}
+
+const staffRoles = {employee:'员工', manager:'经理', checker:'点货员'};
+function staffRow(u) {
+ const permission = (enabled, label) => `<span class="staff-access ${enabled?'enabled':''}">${enabled?label:'关闭'}</span>`;
+ const purchase = purchaseLevelLabels[u.purchase_level];
+ return `<tr>
+   <td>${accountIdentity(u.name,u.username)}</td>
+   <td><span class="staff-role ${esc(u.role)}">${staffRoles[u.role]}</span></td>
+   <td data-label="计时时薪"><strong>${cash(u.rate)}</strong> / 小时</td>
+   <td data-label="入库点货">${permission(u.role!=='employee'||u.can_count,'开启')}</td>
+   <td data-label="采购权限">${permission(purchase && u.purchase_level!=='none',purchase)}</td>
+   <td data-label="补录与代改">${permission(u.role==='manager'||u.can_correct_reports,'允许')}</td>
+   <td class="user-actions-cell"><div class="user-actions">
+     <button data-user="${u.id}" aria-label="编辑 ${esc(u.name)}">编辑</button>
+     ${u.id===state.user.id?'<span class="staff-self">当前账号</span>':`<button class="quiet danger" data-delete-user="${u.id}" aria-label="删除 ${esc(u.name)}">删除</button>`}
+   </div></td>
+ </tr>`;
+}
+
+function users() {
+ const accounts = state.users.filter(u=>!u.deleted);
+ const roles = Object.entries({all:'全部',...staffRoles}).map(([key,name])=>{
+   const count = key==='all' ? accounts.length : accounts.filter(u=>u.role===key).length;
+   return count ? `<button data-role-filter="${key}" aria-pressed="${key==='all'}">${name}<span>${count}</span></button>` : '';
+ }).join('');
+ content(ledgerHeading('员工管理','管理登录账号、计时时薪和业务权限。')+`
+   <section class="card staff-directory">
+     <div class="staff-tools">
+       <div role="group" aria-label="筛选角色" class="staff-roles">${roles}</div>
+       <label class="staff-search">${navIcon('batchSearch')}<input type="search" id="staff-query" autocomplete="off" placeholder="搜索姓名或登录账号" aria-label="搜索姓名或登录账号"></label>
+       <button class="primary" id="add-user">${navIcon('entry')}添加账号</button>
+     </div>
+     <div class="table-wrap"><table class="record-table staff-table" aria-label="员工账号与权限">
+       <thead><tr><th>姓名 / 账号</th><th>角色</th><th>计时时薪</th><th>入库点货</th><th>采购权限</th><th>补录与代改</th><th>操作</th></tr></thead>
+       <tbody id="staff-rows"></tbody>
+     </table></div>
+     <p hidden id="staff-empty" class="empty" role="status">没有符合条件的账号，请更换角色或搜索词。</p>
+   </section>`);
+ const search = document.querySelector('#staff-query');
+ const rows = document.querySelector('#staff-rows');
+ const buttons = document.querySelectorAll('[data-role-filter]');
+ let role = 'all';
+ function filterStaff() {
+   const term = search.value.trim().toLowerCase();
+   const matches = accounts.filter(u=>(role==='all'||role===u.role) &&
+     [u.name,u.username].some(value=>value.toLowerCase().includes(term)));
+   rows.innerHTML = matches.map(staffRow).join('');
+   document.querySelector('#staff-empty').hidden = matches.length>0;
+ }
+ buttons.forEach(button=>button.onclick=()=>{
+   role = button.dataset.roleFilter;
+   buttons.forEach(item=>item.setAttribute('aria-pressed',String(item===button)));
+   filterStaff();
+ });
+ search.oninput = filterStaff;
+ filterStaff();
+ document.querySelector('#add-user').onclick = () => {
  formModal('添加员工账号', field('姓名', 'name') + field('登录名', 'username') + field('初始密码', 'password', '', 'password', 'minlength="10" autocomplete="off"') + field('计时时薪', 'rate', '', 'number', 'min="0" step="0.01"') + '<label>角色<select name="role"><option value="employee">普通员工</option><option value="manager">经理</option></select></label><div id="employee-count-permission">' + countPermission() + '</div><div id="employee-purchase-permission">' + purchasePermission() + '</div><div id="employee-report-permission">' + correctionPermission() + '</div><div id="employee-repair-permission" class="full repair-permissions">' + repairAccessInputs() + '</div>', 'user');
  const form=document.querySelector('#modal-form');
  form.elements.role.onchange=()=>{
@@ -654,13 +719,63 @@ function users() { content(heading('员工与时薪', '管理员工账号、时�
   document.querySelector('#employee-repair-permission').hidden=!employee;
   repairAccessFields.forEach(([key])=>{form.elements[key].disabled=!employee;});
  };
-}; document.querySelectorAll('[data-user]').forEach(b => b.onclick = () => { const u = state.users.find(u => u.id === +b.dataset.user); formModal('编辑 ' + esc(u.name), field('姓名', 'name', u.name) + field('计时时薪', 'rate', u.rate / 100, 'number', 'min="0" step="0.01"') + countPermission(u) + purchasePermission(u) + correctionPermission(u) + repairAccessInputs(u) + '<label class="full">重设密码（留空则不修改）<input name="password" type="password" minlength="10" autocomplete="off"></label>', 'user', { id: u.id }) }) }
-let auditFilters = {start:'',end:'',actor:'',action:''}, auditPage=1, auditAnchor=null, auditRequest=0;
+ };
+ rows.onclick = event=>{
+   const button = event.target.closest('button');
+   if (!button) return;
+   if (button.dataset.deleteUser) return deleteUser(+button.dataset.deleteUser);
+   const u = accounts.find(user=>user.id===+button.dataset.user);
+   if (!u) return;
+   formModal('编辑 ' + esc(u.name), field('姓名', 'name', u.name) + field('计时时薪', 'rate', u.rate / 100, 'number', 'min="0" step="0.01"') + countPermission(u) + purchasePermission(u) + correctionPermission(u) + repairAccessInputs(u) + '<label class="full">重设密码（留空则不修改）<input name="password" type="password" minlength="10" autocomplete="off"></label>', 'user', { id: u.id })
+ };
+}
+
+function auditWeek(end = localDate()) {
+ const start = new Date(end+'T00:00:00Z');
+ start.setUTCDate(start.getUTCDate()-7);
+ return {start:start.toISOString().slice(0,10),end,actor:'',action:''};
+}
+let auditFilters, auditPage=1, auditAnchor=null, auditRequest=0, auditOwner;
+function ledgerHeading(title, description) {
+    const mushroom = `<path fill="#215e4b" d="M-10 0Q-8 24-18 45C-21 56 22 56 18 45Q8 22 10 0Z"/>
+      <path d="M-5 10Q-4 30-10 43M4 20L8 46M0 36v12"/>
+      <path fill="#33765b" d="M-56 0C-50-31-26-49 0-49S49-33 56 0Q56 15 0 15T-56 0Z"/>
+      <ellipse cy="2" rx="55" ry="13" fill="#174e40"/>
+      ${Array.from({length:19},(_,i)=>`<path d="M${(i-9)*5.6} 1Q${(i-9)*4} 8 ${(i-9)*1.2} 13"/>`).join('')}
+      <path d="M-41-15Q-30-33-13-37M-23-23l5-4M32-20l5 6"/>`;
+    return `<header class="ledger-banner"><div><h1>${title}</h1><p>${description}</p></div>
+      <svg viewBox="0 0 360 124" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true">
+        <g opacity=".32">${Array.from({length:14},(_,i)=>`<path d="M0 ${100+i*4} C110 ${40+i*7} 180 ${180+i*2} 370 ${5+i*7}"/>`).join('')}</g>
+        <g transform="translate(208 58) rotate(-11)">${mushroom}</g>
+        <g transform="translate(276 83) rotate(17) scale(.73)">${mushroom}</g>
+        <g transform="translate(150 96) rotate(-23) scale(.48)">${mushroom}</g>
+      </svg></header>`;
+}
+
+function auditTimeline(records) {
+    let previousDate;
+    return records.map(({id,at,view})=>{
+        const [date,time] = businessTime(at).split(/\s+/);
+        const divider = previousDate === date ? '' : `<h3>${navIcon('maintenance')}${esc(date)}</h3>`;
+        previousDate = date;
+        return `${divider}<article class="audit-event">
+          <time datetime="${esc(at)}">${esc(time)}</time>
+          <div class="audit-person"><span aria-hidden="true">${esc(Array.from(view.actor || '')[0])}</span>${esc(view.actor)}</div>
+          <div class="audit-subject"><strong>${esc(view.title)}</strong><small>${esc(view.subject)}</small></div>
+          <button class="quiet" data-audit="${id}">查看变更${navIcon('next')}</button>
+        </article>`;
+    }).join('');
+}
+
 async function audit(reuse = false) {
     const request=++auditRequest, userId=state.user.id;
+    if (!auditFilters || auditOwner!==userId) {
+        auditFilters=auditWeek();
+        auditOwner=userId;
+    }
     if (!reuse || !document.querySelector('#audit-filters')) {
     auditPage=1;auditAnchor=null;
-    content(heading('操作记录','完整保留操作历史，按日期、操作人和类型查找。时间及日期筛选均按多伦多时间。')+`<section class="card audit-card"><form id="audit-filters" autocomplete="off" class="audit-filters"><label>开始日期<input type="date" name="start" value="${esc(auditFilters.start)}"></label><label>结束日期<input type="date" name="end" value="${esc(auditFilters.end)}"></label><label>操作人<select name="actor" disabled><option>正在加载…</option></select></label><label>操作类型<select name="action" disabled><option>正在加载…</option></select></label></form><div class="audit-filter-note"><small>更改条件后自动更新</small><button type="button" class="quiet" id="audit-reset" hidden>清除筛选</button></div><p id="audit-error" class="error" role="alert"></p><div id="audit-results" aria-live="polite"></div></section>`);
+    content(ledgerHeading('操作记录','按日期、操作人或类型查找变更。所有时间均为多伦多当地时间。')+`<section class="card audit-card"><form id="audit-filters" autocomplete="off" class="audit-filters"><label>开始日期<input type="date" name="start" value="${esc(auditFilters.start)}"></label><label>结束日期<input type="date" name="end" value="${esc(auditFilters.end)}"></label><label>操作人<select name="actor" disabled><option>正在加载…</option></select></label><label>操作类型<select name="action" disabled><option>正在加载…</option></select></label></form><div class="audit-filter-note"><small>筛选后自动更新</small><div><button type="button" class="quiet" id="audit-week">恢复默认日期</button><button type="button" class="quiet" id="audit-reset" hidden>清除筛选</button></div></div><p id="audit-error" class="error" role="alert"></p><div id="audit-results" aria-live="polite"></div></section>`);
     }
     const form=document.querySelector('#audit-filters');
     const applyFilters=()=>{
@@ -675,6 +790,12 @@ async function audit(reuse = false) {
             document.querySelector('#audit-results').textContent='请调整日期范围后查看记录。';return;
         }
         auditPage=1;auditAnchor=null;audit(true);
+    };
+    document.querySelector('#audit-week').onclick=()=>{
+        const {start,end}=auditWeek();
+        form.elements.start.value=start;
+        form.elements.end.value=end;
+        applyFilters();
     };
     form.onchange=applyFilters;
     form.onsubmit=e=>{e.preventDefault();applyFilters()};
@@ -697,7 +818,9 @@ async function audit(reuse = false) {
     for(const key of ['actor','action']){form.elements[key].value=auditFilters[key]||'';form.elements[key].disabled=false}
     enhanceLotPickers();
     const records=data.rows.map(a=>({...a,view:auditView(a,state)}));
-    document.querySelector('#audit-results').innerHTML=`<div class="audit-page-head"><span>共 ${data.total} 条 · 每页 50 条</span><small>最新操作在前</small></div><div class="table-wrap"><table><thead><tr><th>操作时间</th><th>操作人</th><th>操作内容</th><th></th></tr></thead><tbody>${records.map(a=>`<tr><td>${esc(businessTime(a.at))}</td><td>${esc(a.view.actor)}</td><td><strong>${esc(a.view.title)}</strong><small>${esc(a.view.subject)}</small></td><td><button class="quiet" data-audit="${a.id}">查看变更</button></td></tr>`).join('')}</tbody></table>${records.length?'':'<div class="empty">没有符合条件的操作记录，请调整筛选条件。</div>'}</div><div class="audit-pagination"><button id="audit-prev" ${data.page<=1?'disabled':''}>上一页</button><span>第 ${data.page} / ${data.pages} 页</span><button id="audit-next" ${data.page>=data.pages?'disabled':''}>下一页</button></div>`;
+    document.querySelector('#audit-results').innerHTML=`<div class="audit-page-head"><strong>共 ${data.total} 条记录</strong><small>${navIcon('clock')}最新操作在前 · 每页 50 条</small></div>
+      <div class="audit-timeline">${auditTimeline(records) || '<div class="empty">没有匹配的操作记录，请调整筛选条件。</div>'}</div>
+      <div class="audit-pagination"><button id="audit-prev" ${data.page<=1?'disabled':''}>上一页</button><span>第 ${data.page} / ${data.pages} 页</span><button id="audit-next" ${data.page>=data.pages?'disabled':''}>下一页</button></div>`;
     document.querySelector('#audit-prev').onclick=()=>{auditPage--;audit(true);document.querySelector('#audit-filters').scrollIntoView({block:'start'})};
     document.querySelector('#audit-next').onclick=()=>{auditPage++;audit(true);document.querySelector('#audit-filters').scrollIntoView({block:'start'})};
     document.querySelectorAll('[data-audit]').forEach(b => b.onclick = () => {
@@ -724,13 +847,77 @@ function monthlySummary(report,kind) {
  report.rows.forEach(row=>{if(row[totalIndex]!=='')units.set(row[unitIndex],(units.get(row[unitIndex])||0)+Number(row[totalIndex]))});
  return `<div class="report-highlights">${metric('已记录成品产量', [...units].map(([unit,total])=>total+' '+unit).join(' / ')||'—')}${metric('待核对产品',report.rows.filter(row=>row[report.columns.indexOf('核对状态')]!=='核对通过').length+' 项')}</div>`;
 }
+function bindReportHelp(report, kind) {
+    const help = document.querySelector('.report-help');
+    const button = document.querySelector('#report-info');
+    const guide = document.querySelector('#report-guide');
+    const definitions = {
+        employees:'总产值 = 计件金额 + 计时金额。平均时产值 = 总产值 ÷ 总工时。',
+        products:'成品产量 = 实际入库 + 未入库直售。半成品不重复计入，未完成点货时合计可能不完整。',
+        purchases:'实际支出按已采购单据的登记金额汇总。'
+    };
+    guide.innerHTML = `<strong>统计口径</strong><p>${definitions[kind]}</p>
+        ${report.note ? `<p>${esc(report.note)}</p>` : ''}<p>下载的 CSV 保留全部字段。</p>`;
+    help.hidden = false;
+    let pinned = false;
+    function display(open) {
+        guide.hidden = !open;
+        button.setAttribute('aria-expanded',String(open));
+        if (!open) pinned = false;
+    }
+    help.onpointerenter = event => { if (event.pointerType==='mouse') display(true); };
+    help.onpointerleave = () => { if (!pinned) display(false); };
+    button.onclick = () => {
+        pinned = !pinned;
+        display(pinned);
+        if (pinned) button.focus({preventScroll:true});
+    };
+    help.onfocusout = event => { if (!help.contains(event.relatedTarget)) display(false); };
+    help.onkeydown = event => { if (event.key==='Escape') display(false); };
+}
+
 async function monthlyExports() {
     const request = ++exportRequest;
-    content(heading('报表导出', '按月份或自选日期预览与导出。起止日期均包含在统计内。') + `<div class="export-layout"><aside class="card export-controls" data-period="${exportMode}"><label>日期范围<select id="export-mode"><option value="month" ${exportMode==='month'?'selected':''}>按月份</option><option value="range" ${exportMode==='range'?'selected':''}>自选起止日期</option></select></label><label ${exportMode==='range'?'hidden':''}>导出月份<input autocomplete="off" type="month" id="export-month" value="${exportMonth}" max="${localDate().slice(0, 7)}" required></label><label ${exportMode==='month'?'hidden':''}>开始日期<input autocomplete="off" id="export-start" type="date" value="${exportStart}" max="${localDate()}" required></label><label ${exportMode==='month'?'hidden':''}>结束日期<input autocomplete="off" id="export-end" type="date" value="${exportEnd}" max="${localDate()}" required></label><label>报表类型<select id="export-kind"><option value="employees" ${exportKind==='employees'?'selected':''}>员工核算</option><option value="products" ${exportKind==='products'?'selected':''}>成品产量</option><option value="purchases" ${exportKind==='purchases'?'selected':''}>采购明细</option></select></label></aside><section class="card export-preview" aria-live="polite"><div class="report-toolbar"><h2 id="export-title">报表预览</h2><div class="report-actions"><button id="monthly-reload">刷新预览</button><button class="primary" id="monthly-download" disabled>下载 CSV</button></div></div><div id="export-preview">正在加载报表…</div></section></div>`);
+    const kinds = [['employees','users','员工核算'],['products','inventory','成品产量'],['purchases','purchases','采购明细']];
+    content(ledgerHeading('报表导出', '按月份或自选日期预览报表，下载包含全部字段的 CSV 文件。') + `
+      <div class="export-layout">
+        <div class="report-kinds" role="group" aria-label="报表类型">
+          ${kinds.map(([id,icon,name])=>`<button data-kind="${id}" aria-pressed="${id===exportKind}">${navIcon(icon)}${name}</button>`).join('')}
+        </div>
+        <div class="card export-controls" data-period="${exportMode}">
+          <label>日期范围<select id="export-mode"><option value="month" ${exportMode==='month'?'selected':''}>按月份</option><option value="range" ${exportMode==='range'?'selected':''}>自选起止日期</option></select></label>
+          <label ${exportMode==='range'?'hidden':''}>导出月份<input autocomplete="off" type="month" id="export-month" value="${exportMonth}" max="${localDate().slice(0, 7)}" required></label>
+          <label ${exportMode==='month'?'hidden':''}>开始日期<input autocomplete="off" id="export-start" type="date" value="${exportStart}" max="${localDate()}" required></label>
+          <label ${exportMode==='month'?'hidden':''}>结束日期<input autocomplete="off" id="export-end" type="date" value="${exportEnd}" max="${localDate()}" required></label>
+          <button id="monthly-reload">${navIcon('refresh')}刷新预览</button>
+        </div>
+        <section class="card export-preview" aria-live="polite">
+          <div class="report-toolbar">
+            <div class="report-name">
+              <h2 id="export-title">报表预览</h2>
+              <div class="report-help" hidden>
+                <button type="button" id="report-info" aria-label="统计口径与下载说明" aria-expanded="false" aria-controls="report-guide">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+                    <circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 7.5v.1"/>
+                  </svg>
+                </button>
+                <div id="report-guide" hidden></div>
+              </div>
+              <span id="report-period"></span>
+            </div>
+            <button class="primary" id="monthly-download" disabled>${navIcon('exports')}下载 CSV</button>
+          </div>
+          <div id="export-preview">正在加载报表…</div>
+        </section>
+      </div>`);
+    document.querySelectorAll('.report-kinds button').forEach(button=>button.onclick=()=>{
+        exportKind=button.dataset.kind;
+        monthlyExports();
+        document.querySelector('.report-kinds [aria-pressed="true"]').focus({preventScroll:true});
+    });
     document.querySelector('#export-mode').onchange=e=>{exportMode=e.target.value;monthlyExports()};
     for(const key of ['start','end']) document.querySelector('#export-'+key).onchange=e=>{if(key==='start')exportStart=e.target.value;else exportEnd=e.target.value;monthlyExports()};
     document.querySelector('#export-month').onchange = e => { if (!e.target.reportValidity()) { e.target.value = exportMonth; e.target.setCustomValidity(''); notify('请选择有效月份，不能晚于本月'); return } exportMonth = e.target.value; monthlyExports() };
-    document.querySelector('#export-kind').onchange=e=>{exportKind=e.target.value;monthlyExports()};
     document.querySelector('#monthly-reload').onclick = () => monthlyExports();
     const month = exportMonth, kind = exportKind;
     try {
@@ -739,7 +926,11 @@ async function monthlyExports() {
         const drawPreview = () => {
             const selected = report.columns.map((_,i)=>i);
             document.querySelector('#export-title').textContent = report.title;
-            document.querySelector('#export-preview').innerHTML = `<p class="muted">${report.start} 至 ${report.end} · ${report.rows.length} 条记录${report.partial ? ' · 本月统计截至今天' : ''}</p>${monthlySummary(report,kind)}<p class="report-definition">${kind === 'purchases' ? '实际支出按已采购单据的登记金额汇总。' : kind === 'employees' ? '总产值 = 计件金额 + 计时金额；平均时产值 = 总产值 ÷ 总工时。' : '产量合计 = 实际入库 + 未入库直售，仅统计成品，半成品不重复计入。未完成点货时，合计可能不完整。'}</p><details class="export-note"><summary>统计口径与下载说明</summary><p>${esc(report.note)} 下载完整报表保留全部字段。</p></details>${report.rows.length ? `<div class="report-table" tabindex="0" role="region" aria-label="报表，宽度不足时可左右滑动"><table><thead><tr>${selected.map(i=>`<th scope="col">${esc(report.columns[i])}</th>`).join('')}</tr></thead><tbody>${report.rows.map(row=>`<tr>${selected.map(i=>`<td>${esc(row[i] === '' ? '—' : row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">所选日期没有可导出的记录。</div>'}`;
+            document.querySelector('#report-period').textContent =
+                `${report.start} 至 ${report.end} · ${report.rows.length} 条记录${report.partial ? ' · 截至今天' : ''}`;
+            bindReportHelp(report, kind);
+            document.querySelector('#export-preview').innerHTML = `${report.rows.length ? monthlySummary(report,kind) : ''}
+              ${report.rows.length ? `<div class="report-table" tabindex="0" role="region" aria-label="报表，宽度不足时可左右滑动"><table><thead><tr>${selected.map(i=>`<th scope="col">${esc(report.columns[i])}</th>`).join('')}</tr></thead><tbody>${report.rows.map(row=>`<tr>${selected.map(i=>`<td>${esc(row[i] === '' ? '—' : row[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></div>` : '<div class="empty">所选日期没有可导出的记录。</div>'}`;
 
         };
         drawPreview();
@@ -799,8 +990,39 @@ document.addEventListener('input', normalizeLotInput, true);
 document.addEventListener('compositionend', normalizeLotInput, true);
 
 let batchRequest = 0;
+function batchDetail({lot_number, products, rows}) {
+ const dates = rows.map(r=>r.date).sort();
+ const range = dates[0]===dates.at(-1) ? dates[0] : dates[0]+' 至 '+dates.at(-1);
+ const people = new Set(rows.map(r=>r.username)).size;
+ return `<section class="card batch-result">
+   <div class="trace-tools">
+     <button type="button" data-back class="quiet">${navIcon('back')}返回列表</button>
+     ${rows.length ? `<button type="button" id="batch-download">${navIcon('exports')}下载 CSV</button>` : ''}
+   </div>
+   ${rows.length ? `
+     <header class="trace-summary">
+       <div><small>批号</small><h2>${esc(lot_number)}</h2></div>
+       <div class="trace-products">${products.map(p=>`<div>
+         <span>${navIcon('inventory')}${esc(p.product)}</span>
+         <strong>${esc(p.quantity)} <small>${esc(p.unit)}</small></strong>
+       </div>`).join('')}</div>
+       <div><small>生产日期</small><time>${esc(range)}</time></div>
+     </header>
+     <h3 class="trace-heading">来源明细 <small>${rows.length} 条记录 · ${people} 名员工</small></h3>
+     <div class="table-wrap"><table class="record-table trace-table" aria-label="批号来源明细">
+       <thead><tr><th>生产日期</th><th>产品 / 工序</th><th>数量</th><th>员工</th><th>报工单号</th></tr></thead>
+       <tbody>${rows.map(r=>`<tr>
+         <td><time>${esc(r.date)}</time></td><td>${esc(r.product)}</td>
+         <td><strong>${esc(r.quantity)}</strong> ${esc(r.unit)}</td>
+         <td>${accountIdentity(r.employee,r.username)}</td>
+         <td><span class="trace-id">#${esc(r.report_id)}</span></td>
+       </tr>`).join('')}</tbody>
+     </table></div>` : `<p class="empty">没有找到批号 ${esc(lot_number)} 的来源记录。</p>`}
+ </section>`;
+}
+
 function batchSearch() {
- content(heading('批号追溯', '按生产日期查看各产品的批号和数量，或管理员工可选的批号。') + `
+ content(ledgerHeading('批号追溯', '点击批号查看来源明细。隐藏后，员工录入时将无法选择该批号。') + `
   <form class="batch-filters" autocomplete="off" id="batch-filters">
    <div class="batch-switch" role="radiogroup" aria-label="查看范围">
     <label><input type="radio" name="scope" value="active" checked><span>在用批号</span></label>
@@ -808,13 +1030,38 @@ function batchSearch() {
     <label><input type="radio" name="scope" value="hidden"><span>已隐藏批号</span></label>
    </div>
    <label id="batch-date-field" hidden>生产日期<input id="batch-date" type="date" value="${day}" max="${localDate()}"></label>
+   <label class="catalog-search">${navIcon('batchSearch')}<input type="search" id="catalog-query" aria-label="搜索产品或批号" placeholder="搜索产品或批号"></label>
   </form><section id="batch-results" aria-live="polite"></section>`);
  const filters = document.querySelector('#batch-filters');
  const view = filters.elements.scope;
  const date = document.querySelector('#batch-date');
  const results = document.querySelector('#batch-results');
  const collator = new Intl.Collator('zh-CN', {numeric:true});
+ const search = filters.querySelector('#catalog-query');
+ let catalog;
+ function drawCatalog() {
+   if (!catalog) return;
+   const {daily, hidden, title} = catalog;
+   const query = search.value.trim().toLowerCase();
+   const products = catalog.products.map(product => product.product.toLowerCase().includes(query)
+     ? product : {...product,lots:product.lots.filter(lot=>lot.number.toLowerCase().includes(query))}
+   ).filter(product=>product.lots.length);
+   const count = new Set(products.flatMap(product=>product.lots.map(lot=>lot.number))).size;
+   results.innerHTML = `<section class="card batch-directory"><header><h2>${esc(title)}</h2><small>${products.length} 项产品 · ${count} 个批号</small></header>
+    ${products.map(product => `<section class="batch-product"><h3>${navIcon('inventory')}${esc(product.product)}</h3><div class="batch-links">
+     ${product.lots.map(lot => `
+      <div class="batch-item">${daily ? `<strong>${esc(lot.number)}</strong>` : `<button type="button" data-batch="${esc(lot.number)}">${esc(lot.number)}</button>`}
+       <span>${esc(lot.quantity)} ${esc(product.unit)}</span>
+       ${daily ? '' : `<button class="visibility-action" type="button" data-visibility="${esc(lot.number)}" data-product="${product.product_id}">${hidden ? '恢复' : '隐藏'}</button>`}</div>`).join('')}
+    </div></section>`).join('') || `<p class="empty">${query ? '没有匹配的产品或批号，请更换关键词。' : daily ? '当天暂无已填写批号的成品报工。' : '暂无' + title + '。'}</p>`}</section>`;
+ }
+ search.oninput = () => {
+  if (catalog) drawCatalog();
+  else if (results.querySelector('.batch-result')) showCatalog();
+ };
+ filters.onsubmit = event => event.preventDefault();
  async function showCatalog() {
+  catalog = null;
   const token = ++batchRequest;
   const daily = view.value === 'day';
   const hidden = view.value === 'hidden';
@@ -826,19 +1073,15 @@ function batchSearch() {
    const data = await api('batch-catalog?' + query);
    if (!results.isConnected || token !== batchRequest) return;
    const products = data.products.sort((a,b) => collator.compare(a.product,b.product));
+   for (const product of products) product.lots.sort((a,b) => collator.compare(a.number,b.number));
    const title = daily ? date.value + ' · 生产批号' : hidden ? '已隐藏批号' : '在用批号';
-   results.innerHTML = `<section class="card batch-directory"><header><h2>${esc(title)}</h2><small>${products.length} 项产品</small></header>
-    ${products.map(product => `<section class="batch-product"><h3>${esc(product.product)}</h3><div class="batch-links">
-     ${product.lots.sort((a,b) => collator.compare(a.number,b.number)).map(lot => `
-      <div class="batch-item">${daily ? `<strong>${esc(lot.number)}</strong>` : `<button type="button" data-batch="${esc(lot.number)}">${esc(lot.number)}</button>`}
-       <span>${esc(lot.quantity)} ${esc(product.unit)}</span>
-       ${daily ? '' : `<button class="visibility-action" type="button" data-visibility="${esc(lot.number)}" data-product="${product.product_id}">${hidden ? '恢复' : '隐藏'}</button>`}</div>`).join('')}
-    </div></section>`).join('') || `<p class="muted">${daily ? '当天暂无已填写批号的成品报工。' : '暂无' + title + '。'}</p>`}</section>`;
+   catalog = {daily, hidden, title, products};
+   drawCatalog();
   } catch (error) {
    if (results.isConnected && token === batchRequest) results.textContent = error.message;
   }
  }
- filters.onchange = showCatalog;
+ filters.onchange = event => { if (event.target !== search) showCatalog(); };
  results.onclick = async event => {
   if (event.target.closest('[data-back]')) return showCatalog();
   const detail = event.target.closest('[data-batch]');
@@ -853,33 +1096,17 @@ function batchSearch() {
  };
  showCatalog();
  async function showDetail(number) {
+  catalog = null;
   const token = ++batchRequest;
+  results.innerHTML = '<div class="batch-result"><button data-back>返回列表</button><p>正在加载来源明细…</p></div>';
   try {const data=await api('batch-search?lot='+encodeURIComponent(number));if(!results.isConnected||token!==batchRequest)return;
-   document.querySelector('#batch-results').innerHTML = `
-    <section class="card batch-result">
-     <div class="card-head"><h2>批号 ${esc(data.lot_number)}</h2><button type="button" data-back>返回列表</button></div>
-     ${data.rows.length ? `
-      <div class="batch-totals">${data.products.map(p => `
-       <div><small>${esc(p.product)}</small><strong>${p.quantity} <small>${esc(p.unit)}</small></strong></div>
-      `).join('')}</div>
-      <div class="batch-detail-head">
-       <h3>来源明细 <small>共 ${data.rows.length} 条</small></h3>
-       <button type="button" id="batch-download">下载 CSV</button>
-      </div>
-      <div class="table-wrap"><table>
-       <thead><tr><th>生产日期</th><th>产品 / 工序</th><th>数量</th><th>员工</th><th>报工单号</th></tr></thead>
-       <tbody>${data.rows.map(r => `
-        <tr><td>${esc(r.date)}</td><td>${esc(r.product)}</td><td>${r.quantity} ${esc(r.unit)}</td>
-         <td>${esc(r.employee)}<small>${esc(r.username)}</small></td><td>${r.report_id}</td></tr>
-       `).join('')}</tbody>
-      </table></div>` : '<p class="empty">没有找到此批号，请确认拼写。</p>'}
-    </section>`;
+   results.innerHTML = batchDetail(data);
    document.querySelector('#batch-download')?.addEventListener('click',()=>{
     const safe=v=>{const t=String(v);return '"'+(/^[\s]*[=+\-@]/.test(t)?"'":'')+t.replace(/"/g,'""')+'"'};
     const rows=[['Lot number','生产日期','产品 / 工序','数量','单位','员工','登录账号','报工单号'],...data.rows.map(r=>[data.lot_number,r.date,r.product,r.quantity,r.unit,r.employee,r.username,r.report_id])];
     const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(safe).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8;'}));const a=document.createElement('a');a.href=url;a.download='批号来源明细.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
    });
-  }catch(err){if(page==='batchSearch'&&token===batchRequest)document.querySelector('#batch-results').textContent=err.message}
+  }catch(err){if(results.isConnected && token===batchRequest) results.innerHTML = `<div class="batch-result"><button data-back>返回列表</button><p role="alert">${esc(err.message)}</p></div>`}
  }
 }
 
