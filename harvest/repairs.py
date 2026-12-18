@@ -41,10 +41,12 @@ def listing(db, user):
         raise core.RuleError("没有维修工单权限")
     sql = service_history.assigned_records("repair")
     args = ()
-    if not (rights["repair"] or rights["verify"]):
+    own_only = not (rights["repair"] or rights["verify"])
+    if own_only:
         sql += " WHERE creator=?"
         args = (user["id"],)
-    return {"permissions": rights, "orders": service_history.attach(db,"repair",[dict(r) for r in db.execute(sql + " ORDER BY id DESC", args)])}
+    rows = [dict(r) for r in db.execute(sql + " ORDER BY id DESC", args)]
+    return {"permissions": rights, "orders": service_history.attach(db, "repair", rows, own_repairs=own_only)}
 
 
 def mutate(db, user, action, data):

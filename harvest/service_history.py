@@ -50,8 +50,32 @@ def assigned_records(flow):
         FROM {table} r"""
 
 
-def attach(db, flow, rows):
+def number_annual_orders(flow, records, visible):
+    """Rank within a service and Toronto year, without changing stored IDs or list order."""
+    zone = ZoneInfo("America/Toronto")
+    pending_field = {"repair": "created", "pm": "due", "external": "remind_on"}[flow]
+    groups = {}
+    for record in records:
+        verified = record["verified"] if record["status"] == "closed" else None
+        stamp = verified or record[pending_field]
+        if not stamp:
+            continue
+        instant = dt.datetime.fromisoformat(stamp)
+        if instant.tzinfo is None:
+            instant = instant.replace(tzinfo=zone)
+        year = str(instant.astimezone(zone).year)
+        groups.setdefault(year, []).append((not verified, instant.astimezone(dt.timezone.utc), record["id"]))
+    for year, group in groups.items():
+        for number, (provisional, _, key) in enumerate(sorted(group), 1):
+            if key in visible:
+                visible[key].update(annual_year=year, annual_number=number, provisional=provisional)
+
+
+def attach(db, flow, rows, *, own_repairs=False):
     by_id = {r["id"]: r for r in rows}
+    # A requester sees only their own orders, but the printed numbers must match the manager's.
+    records = db.execute("SELECT id,status,verified,created FROM repairs") if own_repairs else rows
+    number_annual_orders(flow, records, by_id)
     for r in rows:
         r["history"] = []
     for event in db.execute("""SELECT e.*,coalesce(l.event_id,p.event_id) AS photo_id,

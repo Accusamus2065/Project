@@ -130,6 +130,7 @@ function enhanceLotPickers(root = document) {
         if (select._syncPicker) { select._syncPicker(); return; }
         const isPiece = !!select.closest('.piece-data');
         const fieldLabel = select.getAttribute('aria-label') || select.closest('label')?.childNodes[0]?.textContent?.trim() || '请选择';
+        const labels = [...select.labels];
         const wrapper = document.createElement('span'); wrapper.className = isPiece ? 'lot-picker' : 'lot-picker standard-picker';
         select.before(wrapper); wrapper.append(select); select.classList.add('picker-native'); select.tabIndex = -1; select.setAttribute('aria-hidden','true');
         const trigger = document.createElement('button'); trigger.type = 'button'; trigger.className = 'lot-trigger';
@@ -140,7 +141,12 @@ function enhanceLotPickers(root = document) {
         const arrow = document.createElement('span'); arrow.className = 'lot-chevron'; arrow.setAttribute('aria-hidden', 'true'); trigger.append(arrow);
         const list = document.createElement('div'); list.className = 'lot-menu'; list.id = 'lot-menu-' + (++lotPickerSequence);
         list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', fieldLabel); list.hidden = true;
-        trigger.setAttribute('aria-controls', list.id); wrapper.append(trigger, list);
+        // Label activation must reach the visible combobox, including clicks in the label gap.
+        trigger.id = 'lot-trigger-' + lotPickerSequence;
+        trigger.setAttribute('aria-controls', list.id);
+        wrapper.prepend(trigger);
+        wrapper.append(list);
+        for (const field of labels) if (field.htmlFor) field.htmlFor = trigger.id;
         let choices=[], options=[], active=-1, open=false, search='', searchAt=0, optionHTML='';
         function sync() {
             wrapper.hidden=select.hidden; trigger.disabled=select.disabled;

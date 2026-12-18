@@ -21,7 +21,11 @@ function externalSections(order,lang) {
  ]]];
 }
 function externalDocument(rows,lang,title) {
- return workOrderDocument(rows,lang,title,externalSections);
+ return workOrderDocument(rows,lang,title,order=>{
+  const sections=externalSections(order,lang);
+  sections[0][1].shift(); // Equipment is the document heading.
+  return sections;
+ });
 }
 function externalFacts(order) {
  return equipmentFacts(externalSections(order,'zh').flatMap(([,fields])=>fields),'zh');
@@ -62,7 +66,7 @@ function externalDetail(order,rights) {
 
 async function externalMaintenancePage() {
  const canWork=state.user.repair_permissions.repair;
- equipmentPage('第三方维护',canWork?'<button id="external-new" class="primary">＋ 新建任务</button>':'','external-list');
+ equipmentPage('第三方维护',canWork?'<button id="external-new" class="primary">＋ 新建任务</button>':'','external-list','id="external-print-year"');
  const panel=document.querySelector('#external-list');
  document.querySelector('#external-new')?.addEventListener('click',event=>chooseEquipment(event.currentTarget,rows=>{
   repairForm('第三方维护',equipmentSelect(rows)+
@@ -71,13 +75,10 @@ async function externalMaintenancePage() {
  try {
   const {orders,permissions,today}=await api('external-maintenance');
   if (!panel.isConnected) return;
-  const years=[...new Set([today.slice(0,4),...orders.map(r=>r.remind_on.slice(0,4))])].sort().reverse();
-  let selectedYear=today.slice(0,4);
-  panel.onchange=e=>{if(e.target.id==='external-year') selectedYear=e.target.value;};
   function draw() {
    const rows=orders.filter(o=>(o.status==='closed')===externalClosed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([closed,label])=>`<button data-external-filter="${closed}" aria-pressed="${closed===externalClosed}">${label} · ${orders.filter(o=>(o.status==='closed')===closed).length}</button>`).join('');
-   panel.innerHTML=equipmentToolbar('服务任务',filters,yearTools('external-year',years,selectedYear,'<button id="external-print-year">导出年度记录</button>'))+
+   panel.innerHTML=equipmentToolbar('服务任务',filters)+
     equipmentList(['设备 / 申请人','预约安排'],rows.map(o=>{
      const late=o.status==='planned' && o.remind_on<today;
      return equipmentRecord(o.equipment,o.created_by,
@@ -87,15 +88,11 @@ async function externalMaintenancePage() {
     }),'暂无任务');
    enhanceLotPickers(panel);
   }
+  bindEquipmentExport(panel,()=>equipmentExport('年度第三方维护记录 / Annual external service records',orders,externalDocument,{yearOf:o=>o.annual_year}));
   panel.onclick=e=>{
    const b=e.target.closest('button'); if(!b) return;
    if(b.dataset.externalFilter!==undefined){externalClosed=b.dataset.externalFilter==='true';draw();return;}
    if(b.dataset.externalOrder) externalDetail(orders.find(o=>o.id===+b.dataset.externalOrder),permissions);
-   if(b.id==='external-print-year'){
-    const year=panel.querySelector('#external-year').value;
-    const rows=orders.filter(o=>o.remind_on.startsWith(year));
-    equipmentExport('年度第三方维护记录 / Annual external service records',rows,externalDocument,year);
-   }
   };
   draw();
  } catch(error){if(panel.isConnected) panel.textContent=error.message;}

@@ -44,7 +44,7 @@ async function chooseEquipment(button,openForm) {
 
 let registryRetired=false;
 async function equipmentRegistryPage() {
- equipmentPage('设备管理','<button class="primary" data-pm-new>＋ 新建设备</button>','equipment-registry');
+ equipmentPage('设备管理','<button class="primary" data-pm-new>＋ 新建设备</button>','equipment-registry','data-registry-print');
  const panel=document.querySelector('#equipment-registry');
  const addButton=document.querySelector('[data-pm-new]');
  addButton.disabled=true;
@@ -54,16 +54,16 @@ async function equipmentRegistryPage() {
   const count=equipment.filter(e=>!e.retired).length;
   const filters=[['在用',count],['已停用',equipment.length-count]].map(([label,n],i)=>
    `<button data-retired="${i}" aria-pressed="${registryRetired===!!i}">${label} · ${n}</button>`).join('');
-  panel.innerHTML=equipmentToolbar('设备档案',filters,'<input type="search" id="registry-search" autocomplete="off" aria-label="查找设备" placeholder="搜索名称、型号或类别"><button data-registry-print>导出设备清单</button>')+
+  panel.innerHTML=equipmentToolbar('设备档案',filters,'<input type="search" id="registry-search" autocomplete="off" aria-label="查找设备" placeholder="搜索名称、型号或类别">')+
    '<div class="registry-rows"></div>';
   const search=panel.querySelector('#registry-search');
   function draw(){
    const query=search.value.trim().toLocaleLowerCase();
    const rows=equipment.filter(e=>!!e.retired===registryRetired && [e.name,e.model,e.category].some(v=>v.toLocaleLowerCase().includes(query)));
-   panel.querySelector('[data-registry-print]').onclick=()=>equipmentTableExport('设备档案 / Equipment register',rows,[
+   bindEquipmentExport(panel,()=>equipmentTableExport('设备档案 / Equipment register',rows,[
     ['设备编号 / Equipment ID',e=>e.id],['名称 / Name',e=>e.name],['类别 / Category',e=>e.category],
     ['型号 / Model',e=>e.model],['用途 / Description',e=>e.description],
-    ['状态 / Status',(e,lang)=>reportChoice(e.retired?'已停用 / Inactive':'在用 / Active',lang)]]);
+    ['状态 / Status',(e,lang)=>reportChoice(e.retired?'已停用 / Inactive':'在用 / Active',lang)]]));
    panel.querySelector('.registry-rows').innerHTML=rows.map(e=>
     `<article class="pm-asset"><header><div><h3>${esc(e.name)}</h3><small>${esc([e.category,e.model,'#'+e.id].filter(Boolean).join(' · '))}</small></div><div class="asset-settings">
     ${e.retired?`<button data-pm-restore="${e.id}">重新启用</button>`:`<button data-pm-edit="${e.id}">编辑</button><button data-pm-retire="${e.id}">停用</button>`}</div></header>${e.description?`<p>${esc(e.description)}</p>`:''}</article>`).join('')||
@@ -107,46 +107,82 @@ function pmTaskFacts(t,lang="zh") {
   ['验收备注 / Verification notes',t.verify_note]];
  return equipmentFacts(pairs,lang);
 }
+function pmIntervalLabel(task,lang) {
+ const unit=reportChoice(pmUnits[task.unit],lang);
+ return task.interval+' '+(lang==='en' && Number(task.interval)===1?unit.replace(/s$/,''):unit);
+}
+
+function pmDocument(rows,lang,title) {
+ const text=label=>reportChoice(label,lang);
+ return workOrderDocument(rows,lang,title,t=>{
+  const submit=t.history?.findLast(h=>h.kind==='submit');
+  const pass=t.history?.findLast(h=>h.kind==='pass');
+  const workLogged=loggedAction(submit,t.worked_by,t.worked);
+  const verified=loggedAction(pass,t.verified_by,t.verified);
+  return [
+   ['维护任务 / Maintenance task',[
+    ['状态 / Status',reviewStatus(t,pmStatus,lang)],['计划日期 / Scheduled date',t.due],
+    ['类别 / Category',t.category],['型号 / Model',t.model],
+    ['计划周期 / Interval',pmIntervalLabel(t,lang)],
+    [pmDeadlineLabel(t),t.submission_deadline],
+    ['用途 / Description',t.description,true],['维护内容 / Work',t.content,true]]],
+   ['完成与检查 / Completion and inspection',[
+    ['执行人 / Completed by',!workLogged?t.worked_by:null],['完成时间 / Completed on',!workLogged && t.worked?businessTime(t.worked):null],
+    ['完成备注 / Work notes',submit?.note===t.work_note?null:t.work_note,true],
+    ['检查人 / Verified by',!verified?t.verified_by:null],['验收时间 / Verified on',!verified && t.verified?businessTime(t.verified):null],
+    ['频率评估 / Frequency review',t.frequency && !pass?.note?.startsWith(t.frequency==='ok'?'频率合理':'频率需调整')?text(t.frequency==='ok'?'合理 / Suitable':'需调整 / Adjust'):null],
+    ['验收备注 / Verification notes',t.verify_note && !pass?.note?.endsWith(' · '+t.verify_note)?t.verify_note:null,true]]]
+  ];
+ });
+}
+
 // Annual sheets use the scheduled quarter. Actual completion and verification retain their dates.
-function pmDocument(rows,lang,title,year) {
+function pmScheduledQuarter(task) {
+ return Math.ceil(Number(task.due.slice(5,7))/3);
+}
+function pmQuarterDocument(rows,lang,title,year) {
  const text=label=>reportChoice(label,lang);
  const monthLabel=month=>lang==='en'
   ? ['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][month-1] : month+'月';
- const quarterOf=t=>Math.floor((Number(t.due.slice(5,7))-1)/3);
- const quarters=[...new Set(rows.map(quarterOf))].sort();
+ const shortDate=new Intl.DateTimeFormat('en-US',{timeZone:'America/Toronto',month:'2-digit',day:'2-digit'});
+ const signed=(who,when)=>{
+  const date=when?shortDate.format(new Date(when)):'';
+  const name=who?`<div class="schedule-signer"><span>${esc(who)}</span></div>`:'';
+  return date+name;
+ };
  const columns=['类别 / Category','型号及名称 / Model and name','用途说明 / Description',
   '维护内容 / Preventive maintenance','计划安排 / Planned schedule'];
  const phases=['计划 / Plan','完成 / Done','检查 / Check'];
  const cell=value=>`<td>${esc(value)}</td>`;
- return quarters.map(q=>{
-  const tasks=rows.filter(t=>quarterOf(t)===q).sort((a,b)=>a.category.localeCompare(b.category) ||
-   a.equipment.localeCompare(b.equipment) || a.due.localeCompare(b.due));
-  const months=year?[q*3+1,q*3+2,q*3+3]:[Number(tasks[0].due.slice(5,7))];
-  const head=columns.map(c=>`<th rowspan="2" scope="col">${text(c)}</th>`).join('')+
-   months.map(m=>`<th colspan="3" scope="colgroup">${monthLabel(m)}</th>`).join('');
-  const sub=months.map(()=>phases.map(c=>`<th scope="col">${text(c)}</th>`).join('')).join('');
-  const categorySizes=new Map();
-  for(const task of tasks) categorySizes.set(task.category,(categorySizes.get(task.category)||0)+1);
-  const body=tasks.map((t,index)=>{
-   const month=Number(t.due.slice(5,7));
-   const signed=(who,when)=>[who,when && businessTime(when)].filter(Boolean).join('\n');
-   const events=[t.due,signed(t.worked_by,t.worked),signed(t.verified_by,t.verified)];
-   const timeline=months.map(m=>events.map(value=>cell(m===month?value:'')).join('')).join('');
-   const notes=[text('状态 / Status')+' · '+reviewStatus(t,pmStatus,lang),t.work_note,t.frequency &&
-    text(t.frequency==='ok'?'频率合理 / Frequency suitable':'频率需调整 / Adjust frequency'),t.verify_note].filter(Boolean);
-   const plan=t.interval+' '+text(pmUnits[t.unit]);
-   const category=index && tasks[index-1].category===t.category ? '' :
-    `<td rowspan="${categorySizes.get(t.category)}">${esc(t.category)}</td>`;
-   return '<tr>'+category+[[t.model,t.equipment].filter(Boolean).join('\n'),t.description,t.content,plan]
-    .map(cell).join('')+timeline+cell(notes.join('\n'))+'</tr>';
-  }).join('');
-  return `<article class="report-paper schedule-paper${year?' schedule-quarter':''}">${reportHeader(title,months.map(monthLabel).join(' · '))}
-   <table class="schedule-grid"><colgroup>
-    <col class="schedule-category"><col class="schedule-model"><col class="schedule-description">
-    <col class="schedule-work"><col class="schedule-plan"><col span="${months.length*3}"><col class="schedule-notes">
-   </colgroup><thead><tr>${head}<th rowspan="2" scope="col">${text('备注 / Notes')}</th></tr>
-   <tr>${sub}</tr></thead><tbody>${body}</tbody></table>${tasks.filter(t=>t.history?.length).map(t=>`<section class="schedule-history"><h3>${esc(t.equipment)} · ${esc(t.due)} · #${t.id}</h3>${serviceHistory(t,lang)}</section>`).join('')}</article>`;
+ if(!rows.length) return '';
+ const q=pmScheduledQuarter(rows[0]);
+ const tasks=[...rows].sort((a,b)=>a.category.localeCompare(b.category) ||
+  a.equipment.localeCompare(b.equipment) || a.due.localeCompare(b.due));
+ const months=[q*3-2,q*3-1,q*3];
+ const head=columns.map(c=>`<th rowspan="2" scope="col">${text(c)}</th>`).join('')+
+  months.map(m=>`<th colspan="3" scope="colgroup">${monthLabel(m)}</th>`).join('');
+ const sub=months.map(()=>phases.map(c=>`<th scope="col">${text(c)}</th>`).join('')).join('');
+ const categorySizes=new Map();
+ for(const task of tasks) categorySizes.set(task.category,(categorySizes.get(task.category)||0)+1);
+ const body=tasks.map((t,index)=>{
+  const month=Number(t.due.slice(5,7));
+  const events=[esc(t.due.slice(5).replace('-','/')),signed(t.worked_by,t.worked),signed(t.verified_by,t.verified)];
+  const timeline=months.map(m=>events.map(value=>
+   `<td class="schedule-event">${m===month?value:''}</td>`).join('')).join('');
+  const notes=[text('状态 / Status')+' · '+reviewStatus(t,pmStatus,lang),t.work_note,t.frequency &&
+   text(t.frequency==='ok'?'频率合理 / Frequency suitable':'频率需调整 / Adjust frequency'),t.verify_note].filter(Boolean);
+  const plan=pmIntervalLabel(t,lang);
+  const category=index && tasks[index-1].category===t.category ? '' :
+   `<td rowspan="${categorySizes.get(t.category)}">${esc(t.category)}</td>`;
+  const details=[[t.model,t.equipment].filter(Boolean).join('\n'),t.description,t.content].map(cell).join('');
+  return `<tr>${category}${details}<td data-bilingual="en">${esc(plan)}</td>${timeline}<td data-bilingual="zh">${esc(notes.join('\n'))}</td></tr>`;
  }).join('');
+ return `<article class="report-paper schedule-paper schedule-quarter">${reportHeader(title,(lang==='en'?'Q'+q:'第'+q+'季度')+' · '+months.map(monthLabel).join(' · '))}
+  <table class="schedule-grid"><colgroup>
+   <col class="schedule-category"><col class="schedule-model"><col class="schedule-description">
+   <col class="schedule-work"><col class="schedule-plan">${months.map(()=>'<col class="schedule-date"><col span="2">').join('')}<col class="schedule-notes">
+  </colgroup><thead><tr>${head}<th rowspan="2" scope="col" data-bilingual="zh">${text('备注 / Notes')}</th></tr>
+  <tr>${sub}</tr></thead><tbody>${body}</tbody></table></article>`;
 }
 
 function pmDeadlineLabel(task) {
@@ -208,7 +244,7 @@ async function maintenancePage() {
   <button id="pm-reminders" hidden aria-haspopup="dialog">
    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 6-2.5 6-2.5 8h17C20.5 15 18 15 18 9M10 20a2.4 2.4 0 0 0 4 0"/></svg>
    <span>频率提醒</span><strong></strong>
-  </button>${add}</div>`,'pm-panel');
+  </button>${add}</div>`,'pm-panel','data-pm-print-year');
  const panel=document.querySelector('#pm-panel');
  try {
   const data=await api('maintenance');
@@ -219,8 +255,6 @@ async function maintenancePage() {
   const assetById=new Map(equipment.map(e=>[e.id,e]));
   const tabs={tasks:'待办',plans:'维护计划',history:'已关闭'};
   const btn=(attr,id,label)=>`<button data-${attr}="${id}">${label}</button>`;
-  let historyYear=today.slice(0,4);
-  const years=[...new Set([historyYear,...tasks.map(t=>t.due.slice(0,4))])].sort().reverse();
   let month='', date='', predictions=[], forecastError='', forecastReady=false, request=0;
   const activePlans=plans.filter(p=>!assetById.get(p.equipment_id)?.retired);
   const currentTasks=()=>tasks.filter(t=>t.status!=='closed' && (!month || t.due.startsWith(date||month))).reverse();
@@ -288,7 +322,7 @@ async function maintenancePage() {
     }),'暂无维护计划');
    } else {
     const closed=pmView==='history';
-    const rows=closed?tasks.filter(t=>t.status==='closed' && t.due.startsWith(historyYear)):currentTasks();
+    const rows=closed?tasks.filter(t=>t.status==='closed'):currentTasks();
     body=equipmentList(['设备 / 维护内容',closed?'计划 / 验收':'计划 / 期限'],rows.map(t=>{
      const late=pmOverdue(t,today), redo=lastServiceAction(t)?.kind==='reject';
      const label=late?(redo?'返工逾期':'首次提交逾期'):reviewStatus(t,pmStatus);
@@ -296,7 +330,7 @@ async function maintenancePage() {
      return equipmentRecord(t.equipment,t.content,['计划 '+t.due,deadline,
       closed && t.verified?'验收 '+businessTime(t.verified):'',handoffAssignee(t),t.category],
       label,btn('pm-task',t.id,'查看'),late?'pm-late':equipmentStatusTone(t));
-    }),closed?historyYear+' 年暂无已关闭任务':'当前范围内暂无待办任务');
+    }),closed?'暂无已关闭任务':'当前范围内暂无待办任务');
     if(!closed) {
      const future=futureTasks();
      if(future.length) forecast=`<section class="pm-forecast" aria-labelledby="forecast-title">
@@ -307,11 +341,10 @@ async function maintenancePage() {
     }
    }
    const filters=Object.entries(tabs).map(([k,v])=>`<button data-pm-view="${k}" aria-pressed="${k===pmView}">${v}</button>`).join('');
-   const reportControls=yearTools('pm-year',years,historyYear,'<button data-pm-print-year aria-label="导出年度记录">导出年度<span>记录</span></button>');
    const scope=pmView==='tasks'?taskScope():'';
    const scopedExport=pmView==='plans'?'<button data-print-plans>导出维护计划</button>':
     pmView==='tasks'?`<button data-print-tasks aria-label="导出当前清单" ${month && !forecastReady?'disabled':''}>导出<span>当前</span>清单</button>`:'';
-   panel.innerHTML=equipmentToolbar('维护任务',filters,scopedExport+reportControls)+scope+esc(forecastError)+body;
+   panel.innerHTML=equipmentToolbar('维护任务',filters,scopedExport)+scope+esc(forecastError)+body;
    panel.parentElement.querySelector('.pm-forecast')?.remove();
    if(forecast) panel.insertAdjacentHTML('afterend',forecast);
    enhanceLotPickers(panel);
@@ -331,8 +364,8 @@ async function maintenancePage() {
    }
    if(panel.isConnected) draw();
   }
+  bindEquipmentExport(panel,()=>equipmentExport('年度预防性维护记录 / Annual preventive maintenance records',tasks,pmDocument,{yearOf:t=>t.annual_year}));
   panel.onchange=e=>{
-   if(e.target.id==='pm-year'){historyYear=e.target.value;draw();}
    if(e.target.id==='pm-date'){date=e.target.value;draw();}
    if(e.target.id==='pm-month'){
     if(!e.target.value) { e.target.value=month; return; }
@@ -348,7 +381,7 @@ async function maintenancePage() {
    if(d.printPlans!==undefined){
     return equipmentTableExport('维护计划 / Maintenance plans',activePlans,[
      ['设备 / Equipment',p=>assetById.get(p.equipment_id)?.name],['维护内容 / Work',p=>p.content],
-     ['计划周期 / Interval',(p,lang)=>p.interval+' '+reportChoice(pmUnits[p.unit],lang)],
+     ['计划周期 / Interval',(p,lang)=>pmIntervalLabel(p,lang)],
      ['下次计划日期 / Next scheduled date',p=>p.next_due],
      ['频率评估 / Frequency review',(p,lang)=>p.needs_adjustment?reportChoice('需调整 / Adjust',lang):'—']]);
    }
@@ -358,11 +391,6 @@ async function maintenancePage() {
      ['状态 / Status',(t,lang)=>!t.status?reportChoice('预计 / Forecast',lang):pmOverdue(t,today)?
       reportChoice('逾期 / Overdue',lang):reviewStatus(t,pmStatus,lang)],
      ['提交期限 / Submission deadline',t=>t.submission_deadline]],date||month||today);
-   }
-   if(d.pmPrintYear!==undefined){
-    const selected=tasks.filter(t=>t.due.startsWith(historyYear));
-    equipmentExport('年度预防性维护记录 / Annual preventive maintenance records',selected,pmDocument,historyYear);
-    return;
    }
    if(d.pmTask) return pmTaskDetail(tasks.find(t=>t.id===+d.pmTask),permissions);
    if(d.pmPlan){const p=plans.find(p=>p.id===+d.pmPlan);return pmPlanForm(assetById.get(p.equipment_id),p,today);}

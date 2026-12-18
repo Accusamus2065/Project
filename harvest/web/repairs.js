@@ -227,7 +227,7 @@ async function showRates() {
  panel.querySelector('.rates-heading').append(exportButton);
  exportButton.onclick=()=>equipmentExport('人员验收统计 / Staff inspection statistics',currentRows,
   (rows,lang,title)=>`<article class="report-paper inspection-paper">${reportHeader(title,reportChoice(byPerson?'按人员汇总 / By person':'按业务 / By service',lang))}
-   <p>${reportChoice('工单按结单年度统计。每次验收按检查年度计入。 / Orders are counted by closure year. Each inspection is counted in the year it occurred.',lang)}</p>${inspectionTable(rows,byPerson,lang)}</article>`,year,true);
+   <p>${reportChoice('工单按结单年度统计。每次验收按检查年度计入。 / Orders are counted by closure year. Each inspection is counted in the year it occurred.',lang)}</p>${inspectionTable(rows,byPerson,lang)}</article>`,{year,landscape:true});
  function render(){
   exportButton.disabled=false;
   body.innerHTML=currentRows.length ? '<p>工单按结单年度统计，每张只算一次。验收按检查发生年度统计，每次通过或退回都算一次。</p>'+inspectionTable(currentRows,byPerson)
@@ -262,18 +262,135 @@ function equipmentFacts(fields,lang) {
   `<div><dt>${esc(reportChoice(label,lang))}</dt><dd>${esc(v)}</dd></div>`).join('')+'</dl>';
 }
 
-function reportHeader(title,meta) {
- return `<header class="paper-heading"><img src="/nebo-logo.webp" alt="NEBO Mushrooms"><h2>${esc(title)}</h2><strong>${esc(meta)}</strong></header>`;
+function reportHeader(title,meta,provisional=false) {
+ return `<header class="paper-heading"><img src="/nebo-logo.webp" alt="NEBO Mushrooms"><h2>${esc(title)}</h2><strong${provisional?' data-bilingual="en"':''}>${esc(meta)}</strong></header>`;
+}
+
+// Keep each caption, update and its original evidence together in the exported document.
+function loggedAction(event,person,time) {
+ return Boolean(event && time && event.actor_name===person && businessTime(event.at)===businessTime(time));
+}
+
+function orderFields(fields,lang) {
+ const cells=fields.filter(([,v])=>v!=null && v!=='').map(([label,value,wide])=>
+  `<div class="${wide?'order-wide':''}"><dt>${esc(reportChoice(label,lang))}</dt><dd>${esc(value)}</dd></div>`);
+ return cells.length?`<dl class="order-fields">${cells.join('')}</dl>`:'';
+}
+
+function orderReference(row,lang) {
+ const prefix=row.provisional ? (lang==='en'?'Temp. ':'暂') : '';
+ return prefix+'#'+(row.annual_number ?? row.id);
+}
+
+function orderEvent(row,event,lang,round) {
+ const text=label=>reportChoice(label,lang);
+ const {kind,note,photo_id}=event;
+ const labels={
+  request:'报修现场 / Issue reported',submit:round>1?'返工提交 / Rework submitted':'提交验收 / Submitted for inspection',
+  reject:'退回返工 / Returned for rework',pass:'验收通过 / Accepted',
+  transfer:event.transfer_role==='work'?'转交返工 / Rework reassigned':'转交复验 / Reinspection reassigned'
+ };
+ const fields=[];
+ if(kind==='transfer') fields.push(['原负责人 / Previous assignee',event.from_name],['接手人 / New assignee',event.to_name]);
+ if(event.deadline || (event.flow==='pm' && kind==='reject')) {
+  fields.push([kind==='reject'||round>1?'返工期限 / Rework deadline':'首次提交期限 / Initial deadline',event.deadline||text('未记录 / Not recorded')]);
+ }
+ if(event.flow==='pm' && kind==='submit') {
+  const timing={on_time:'按时 / On time',late:'逾期 / Late'};
+  fields.push(['提交时效 / Timeliness',text(timing[event.timeliness]||'未记录 / Not recorded')]);
+ }
+ if(kind==='request') fields.push(['问题描述 / Issue',row.issue,true]);
+ // Repair submissions are stored as one immutable three-field snapshot per round.
+ const snapshot=kind==='submit' && event.flow==='repair' && note?.match(/^维修内容：([\s\S]*?)\n原因分析：([\s\S]*?)\n预防措施：([\s\S]*)$/);
+ if(snapshot) {
+  fields.push(['维修内容 / Work performed',snapshot[1],true],['原因分析 / Cause',snapshot[2],true],['预防措施 / Preventive measures',snapshot[3],true]);
+ } else if(kind==='pass' && event.flow==='pm' && /^(频率合理|频率需调整)( · |$)/.test(note)) {
+  const frequency=note.startsWith('频率合理')?'合理 / Suitable':'需调整 / Adjust';
+  fields.push(['频率评估 / Frequency review',text(frequency)],['验收说明 / Inspection notes',note.replace(/^(频率合理|频率需调整)( · |$)/,''),true]);
+ } else if(note) {
+  const caption={reject:'退回原因 / Reason for return',transfer:'转交原因 / Reason for reassignment',pass:'验收说明 / Inspection notes'};
+  fields.push([caption[kind]||'更新说明 / Update',note,true]);
+ }
+ if(event.delay_reason) fields.push([round>1?'返工延迟原因 / Rework delay reason':'延迟原因 / Delay reason',event.delay_reason,true]);
+ const photo=photo_id ? `<figure><img src="/api/service-photo?id=${encodeURIComponent(photo_id)}" alt="${text('照片凭证 / Photo evidence')}">
+   <figcaption><span class="photo-reference" data-bilingual="en">${esc(orderReference(row,lang))}</span> · <span class="photo-label">${text('照片 / Photo')}</span> ${esc(photo_id)}</figcaption></figure>` : '';
+ return `<section class="order-event event-${esc(kind)}${photo?' with-photo':''}">
+  <header><strong>${esc(text(labels[kind]))}</strong><span>${esc(event.actor_name)}</span><time>${esc(businessTime(event.at))}</time></header>
+  ${photo}${orderFields(fields,lang)}
+ </section>`;
 }
 
 function workOrderDocument(rows,lang,title,sections) {
+ const text=label=>reportChoice(label,lang);
+ return rows.map(row=>{
+  const events=row.history||[];
+  let round=0;
+  const history=events.map(event=>{
+   if(event.kind==='submit') round++;
+   return orderEvent(row,event,lang,round);
+  }).join('');
+  const blocks=sections(row,lang).map(([heading,fields])=>{
+   const body=orderFields(fields,lang);
+   return body?`<section class="order-section"><h3>${esc(text(heading))}</h3>${body}</section>`:'';
+  }).join('');
+  return `<article class="report-paper order-paper">
+   ${reportHeader(title,orderReference(row,lang),row.provisional)}
+   <div class="order-name">${esc(row.equipment)}</div>
+   ${blocks}
+   ${history?`<h3>${text('更新与验收记录 / Updates and inspections')}</h3>${history}`:''}
+  </article>`;
+ }).join('');
+}
+
+// The standard form keeps every original field, without the event log or evidence.
+function standardOrderDocument(rows,lang,title,sections) {
  return rows.map(row=>{
   const body=sections(row,lang).map(([heading,fields])=>{
-   const cells=fields.map(([label,value,wide])=>`<div class="${wide?'paper-wide':''}"><dt>${esc(reportChoice(label,lang))}</dt><dd>${esc(value || '—')}</dd></div>`).join('');
+   const cells=fields.map(([label,value,wide])=>`<div class="${wide?'paper-wide':''}"><dt>${esc(reportChoice(label,lang))}</dt><dd>${esc(value==null || value==='' ? '—' : value)}</dd></div>`).join('');
    return `<section class="paper-section"><h3>${esc(reportChoice(heading,lang))}</h3><dl>${cells}</dl></section>`;
   }).join('');
-  return `<article class="report-paper">${reportHeader(title,'#'+row.id)}${body}${serviceHistory(row,lang)}</article>`;
+  return `<article class="report-paper standard-order"><div class="standard-frame"><div class="standard-form">${reportHeader(title,orderReference(row,lang),row.provisional)}${body}</div></div></article>`;
  }).join('');
+}
+
+// Measure the physical print area, independent of the scaled on-screen preview.
+// Batch reads/writes across the year so each sizing pass needs only one layout.
+function fitStandardForms(preview) {
+ const forms=Array.from(preview.querySelectorAll('.standard-form'));
+ if(!forms.length) return;
+ for(const form of forms) {
+  form.style.removeProperty('font-size');
+  form.classList.remove('compact-form','dense-form');
+ }
+ const overflow=form=>form.scrollHeight>form.clientHeight || form.scrollWidth>form.clientWidth;
+ let large=forms.filter(overflow);
+ for(const form of large) form.classList.add('compact-form');
+ large=large.filter(overflow);
+ const sizes=large.map(form=>({form,low:0,high:12}));
+ for(let i=0;i<7 && sizes.length;i++){
+  for(const item of sizes) {
+   item.size=(item.low+item.high)/2;
+   item.form.classList.toggle('dense-form',item.size<7);
+   item.form.style.fontSize=item.size+'pt';
+  }
+  for(const item of sizes) {
+   if(overflow(item.form)) item.high=item.size;
+   else item.low=item.size;
+  }
+ }
+ for(const {form,low} of sizes) {
+  form.classList.toggle('dense-form',low<7);
+  form.style.fontSize=low+'pt';
+ }
+}
+
+function scaleStandardPreview(preview) {
+ const form=preview.querySelector('.standard-form');
+ if(!form) return;
+ const width=form.parentElement.getBoundingClientRect().width;
+ const scale=Math.min(1,width/parseFloat(getComputedStyle(form).width));
+ preview.style.setProperty('--form-scale',scale);
+ preview.style.setProperty('--form-height',Math.ceil(form.offsetHeight*scale)+'px');
 }
 
 function equipmentTableExport(title,rows,columns,meta='') {
@@ -284,61 +401,147 @@ function equipmentTableExport(title,rows,columns,meta='') {
   return `<article class="report-paper">${reportHeader(name,meta)}<table class="schedule-grid"><thead><tr>${headers}</tr></thead><tbody>${body}</tbody></table></article>`;
  });
 }
-function equipmentExport(title,rows,renderDocument,year='',landscape=false) {
- showModal('导出文档','<div class="document-tools"><label>文档语言<select id="export-language"><option value="both">中英对照</option><option value="zh">中文</option><option value="en">英文</option></select></label><button id="export-print" class="primary">打印或保存为 PDF</button></div><section id="equipment-document"></section>');
+function annualRecords(records,yearOf,currentYear) {
+ const groups=new Map();
+ for(const row of records) {
+  const key=yearOf(row);
+  if(!/^\d{4}$/.test(key)) continue;
+  if(!groups.has(key)) groups.set(key,[]);
+  groups.get(key).push(row);
+ }
+ for(const rows of groups.values()) rows.sort((a,b)=>a.annual_number-b.annual_number);
+ const years=[...groups.keys()].sort().reverse();
+ const selected=groups.has(currentYear)?currentYear:years[0];
+ return {groups,years,selected};
+}
+
+function equipmentExport(title,records,renderDocument,{year:fixedYear='',landscape=false,yearOf}={}) {
+ const annual=yearOf && annualRecords(records,yearOf,state.business_date.slice(0,4));
+ if(annual && !annual.years.length) {
+  showModal('导出年度记录','<p class="empty">暂无可导出的年度记录</p>');
+  return;
+ }
+ const yearOptions=grouped=>grouped.years.map(y=>
+  `<option value="${y}"${y===grouped.selected?' selected':''}>${y} 年</option>`).join('');
+ const yearField=annual ? `<label>导出年份<select id="export-year">${yearOptions(annual)}</select></label>` : '';
+ const standardSections=renderDocument===repairDocument ? repairSections :
+  renderDocument===externalDocument ? externalSections : null;
+ // Quarterly schedules follow the planned date, even for work accepted the next year.
+ const quarterly=renderDocument===pmDocument && annual &&
+  annualRecords(records,t=>t.due.slice(0,4),state.business_date.slice(0,4));
+ let activeYears=annual;
+ const format=standardSections ?
+  '<label>版式<select id="export-format"><option value="orders">详细版（含更新记录）</option><option value="standard">标准版（不含更新记录）</option></select></label>' :
+  quarterly?'<label>版式<select id="export-format"><option value="orders">逐单分页</option><option value="quarter">季度汇总</option></select></label>':'';
+ const quarterField=quarterly?`<label hidden>导出季度<select id="export-quarter">
+  ${['第一季度','第二季度','第三季度','第四季度'].map((label,i)=>`<option value="${i+1}">${label}</option>`).join('')}</select></label>`:'';
+ showModal(annual?'导出年度记录':'导出文档','<div class="document-tools">'+yearField+format+quarterField+'<label>文档语言<select id="export-language"><option value="both">中英对照</option><option value="zh">中文</option><option value="en">英文</option></select></label><button id="export-print" class="primary">打印或保存为 PDF</button></div><section id="equipment-document"></section>');
  const preview=modal.querySelector('#equipment-document');
+ const yearSelect=modal.querySelector('#export-year');
  const language=modal.querySelector('#export-language');
  const schedulePrint=document.querySelector('#schedule-print-style');
- if(renderDocument===pmDocument || landscape){
-  schedulePrint.media='print';
-  modal.addEventListener('close',()=>{schedulePrint.media='not all';},{once:true});
- }
- function renderLanguage(lang) {
-  const name=(year?year+' ':'')+reportChoice(title,lang);
-  return rows.length ? renderDocument(rows,lang,name,year)
-   : `<article class="report-paper">${reportHeader(name,year)}<p>${lang==='en'?'No records.':'暂无记录'}</p></article>`;
- }
- // Align translated fields so the language selector can show either language or both.
- preview.innerHTML=renderLanguage('zh');
- const english=document.createElement('template');
- english.innerHTML=renderLanguage('en');
- const fieldSelector='h2, strong, h3, dt, dd, th, td, p, .pm-outcome';
- const translations=english.content.querySelectorAll(fieldSelector);
- preview.querySelectorAll(fieldSelector).forEach((field,index)=>{
-  const original=field.textContent;
-  const translated=translations[index].textContent;
-  if(original===translated) return;
-  const pair=document.createElement('span');
-  pair.className='report-translations';
-  for(const [lang,value] of [['zh',original],['en',translated]]){
-   const text=document.createElement('span');
-   text.lang=lang;
-   text.textContent=value;
-   pair.append(text);
-  }
-  field.replaceChildren(pair);
- });
- function displayLanguage(){
-  preview.lang=language.value==='both'?'zh':language.value;
-  preview.dataset.language=language.value;
- }
- language.onchange=displayLanguage;displayLanguage();
+ const layout=modal.querySelector('#export-format');
+ const quarter=modal.querySelector('#export-quarter');
  const printButton=modal.querySelector('#export-print');
+ const observer=standardSections ? new ResizeObserver(()=>scaleStandardPreview(preview)) : null;
+ observer?.observe(preview);
+ modal.addEventListener('close',()=>{
+  observer?.disconnect();
+  schedulePrint.media='not all';
+ },{once:true});
+ function drawPreview(){
+  const summary=layout?.value==='quarter';
+  const grouped=summary?quarterly:annual;
+  if(grouped!==activeYears) {
+   const previous=yearSelect.value;
+   yearSelect.innerHTML=yearOptions(grouped);
+   yearSelect.value=grouped.groups.has(previous)?previous:grouped.selected;
+   yearSelect._syncPicker?.();
+   activeYears=grouped;
+  }
+  const year=yearSelect?.value ?? fixedYear;
+  const yearRows=grouped ? grouped.groups.get(year) : records;
+  if(quarter) quarter.closest('label').hidden=!summary;
+  const selectedQuarter=summary ? Number(quarter.value)||1 : null;
+  const rows=selectedQuarter ? yearRows.filter(t=>pmScheduledQuarter(t)===selectedQuarter) : yearRows;
+  const renderer=summary?pmQuarterDocument:renderDocument;
+  printButton.disabled=!!selectedQuarter && !rows.length;
+  schedulePrint.media=landscape || renderer===pmQuarterDocument?'print':'not all';
+  function renderLanguage(lang) {
+   const name=reportChoice(title,lang);
+   if(selectedQuarter && !rows.length) return `<p class="empty">${lang==='en'?`No records for Q${selectedQuarter} ${year}.`:`${year} 年第 ${selectedQuarter} 季度暂无记录`}</p>`;
+   if(layout?.value==='standard' && rows.length) {
+    return standardOrderDocument(rows,lang,(year?year+' ':'')+name,standardSections);
+   }
+   return rows.length ? renderer(rows,lang,name,year)
+    : `<article class="report-paper">${reportHeader(name,year)}<p>${lang==='en'?'No records.':'暂无记录'}</p></article>`;
+  }
+  // Align translated fields so the language selector can show either language or both.
+  preview.innerHTML=renderLanguage('zh');
+  const english=document.createElement('template');
+  english.innerHTML=renderLanguage('en');
+  const fieldSelector='h2, strong, h3, dt, dd, th, td, p, .photo-reference, .photo-label, .pm-outcome';
+  const translations=english.content.querySelectorAll(fieldSelector);
+  preview.querySelectorAll(fieldSelector).forEach((field,index)=>{
+   const original=field.textContent;
+   const translated=translations[index].textContent;
+   if(original===translated) return;
+   const pair=document.createElement('span');
+   pair.className='report-translations';
+   for(const [lang,value] of [['zh',original],['en',translated]]){
+    const text=document.createElement('span');
+    text.lang=lang;
+    text.textContent=value;
+    pair.append(text);
+   }
+   field.replaceChildren(pair);
+  });
+  if(year && rows.length && layout?.value!=='standard') preview.querySelectorAll('.paper-heading h2').forEach(h=>h.prepend(year+' '));
+  function displayLanguage(){
+   preview.lang=language.value==='both'?'zh':language.value;
+   preview.dataset.language=language.value;
+   if(layout?.value==='standard') {
+    fitStandardForms(preview);
+    scaleStandardPreview(preview);
+   }
+  }
+  language.onchange=displayLanguage;displayLanguage();
+  preview.scrollTop=0;
+ }
+ if(yearSelect) yearSelect.onchange=drawPreview;
+ if(layout) layout.onchange=drawPreview;
+ if(quarter) quarter.onchange=drawPreview;
+ drawPreview();
  printButton.onclick=async ()=>{
   printButton.disabled=true;
+  const selectors=[yearSelect,layout,quarter,language].filter(Boolean);
+  for(const field of selectors) {field.disabled=true;field._syncPicker?.();}
   try {
    await Promise.all([...preview.querySelectorAll('img')].map(img=>img.decode()));
-   if(preview.isConnected && modal.open) window.print();
+   if(preview.isConnected && modal.open) {
+    if(layout?.value==='standard') fitStandardForms(preview);
+    window.print();
+   }
   } catch {notify('文档图片未加载完成，请重新打开导出文档后重试');}
-  finally {printButton.disabled=false;}
+  finally {
+   printButton.disabled=false;
+   for(const field of selectors) {field.disabled=false;field._syncPicker?.();}
+  }
  };
 }
 
 const equipmentIcons = {repairs:'repairs',maintenance:'maintenance',external:'external',registry:'inventory',rates:'overview'};
-function equipmentPage(title,action,id) {
+function equipmentPage(title,action,id,exportAttr='') {
+ const label=equipmentSection==='registry'?'导出设备清单':'导出年度记录';
+ const exportButton=exportAttr?`<button class="equipment-export" ${exportAttr} aria-label="${label}（${esc(title)}）" disabled>${label}</button>`:'';
  const previous = tabPosition(document.querySelector('.equipment-tabs [aria-pressed="true"]'));
- content(`<div class="equipment-page"><div class="equipment-banner"><header class="equipment-heading"><div class="equipment-page-title"><span class="equipment-symbol">${navIcon(equipmentIcons[equipmentSection])}</span><h1>${esc(title)}</h1></div>${action}</header>${equipmentTabs()}</div><section class="equipment-card" aria-label="${title}" id="${id}" aria-live="polite">正在读取记录…</section></div>`);
+ content(`<div class="equipment-page"><div class="equipment-banner"><header class="equipment-heading"><div class="equipment-page-title"><span class="equipment-symbol">${navIcon(equipmentIcons[equipmentSection])}</span><h1>${esc(title)}</h1></div>${action}</header><div class="equipment-navigation">${equipmentTabs()}${exportButton}</div></div><section class="equipment-card" aria-label="${title}" id="${id}" aria-live="polite">正在读取记录…</section></div>`);
  bindEquipmentTabs(previous);
+}
+function bindEquipmentExport(panel,onExport) {
+ const button=panel.parentElement.querySelector('.equipment-export');
+ button.onclick=onExport;
+ button.disabled=false;
 }
 function equipmentList(columns, rows, empty) {
  if (!rows.length) return `<p class="empty">${esc(empty)}</p>`;
@@ -357,10 +560,6 @@ function equipmentRecord(name,description,metadata,status,action,tone='') {
 function equipmentToolbar(title,filters,tools='') {
  return `<header class="equipment-toolbar"><div class="equipment-list-controls"><h2>${title}</h2><div class="equipment-filters">${filters}</div></div><div class="equipment-tools">${tools}</div></header>`;
 }
-function yearTools(id,years,selected,button) {
- return `<div class="year-export"><label>年度<select id="${id}">${years.map(y=>`<option ${y===selected?'selected':''}>${y}</option>`).join('')}</select></label>${button}</div>`;
-}
-
 let equipmentSection = 'repairs';
 function equipmentTabs() {
  const flags = state.user.repair_permissions;
@@ -384,7 +583,7 @@ async function repairsPage() {
  equipmentSection='repairs';
  const rights = state.user.repair_permissions;
  const create = rights.create ? '<button class="primary" id="new-repair">＋ 报修</button>' : '';
- equipmentPage('维修工单',create,'repair-list');
+ equipmentPage('维修工单',create,'repair-list','id="repair-print-year"');
  const list = document.querySelector('#repair-list');
  document.querySelector('#new-repair')?.addEventListener('click', event => chooseEquipment(event.currentTarget, rows=>{
   formModal('报修',
@@ -398,15 +597,11 @@ async function repairsPage() {
   const {orders,permissions} = await api('repairs');
   if (!list.isConnected) return;
   let closed = false;
-  const currentYear=state.business_date.slice(0,4);
-  const yearOf=r=>new Intl.DateTimeFormat('en',{timeZone:'America/Toronto',year:'numeric'}).format(new Date(r.created));
-  const years=[...new Set([currentYear,...orders.map(yearOf)])].sort().reverse();
-  let selectedYear=currentYear;
   function draw() {
    const rows = orders.filter(r => (r.status==='closed')===closed);
    const filters=[[false,'进行中'],[true,'已关闭']].map(([value,label]) =>
     `<button data-closed="${value}" aria-pressed="${closed===value}">${label} · ${orders.filter(r=>(r.status==='closed')===value).length}</button>`).join('');
-   list.innerHTML=equipmentToolbar('工单列表',filters,yearTools('repair-year',years,selectedYear,'<button id="repair-print-year">导出年度记录</button>'))+
+   list.innerHTML=equipmentToolbar('工单列表',filters)+
     equipmentList(['设备 / 故障描述','报修信息'],rows.map(r=>equipmentRecord(
      r.equipment,r.issue,[r.location || r.created_by,[r.location && r.created_by,businessTime(r.created)].filter(Boolean).join(' · '),handoffAssignee(r)],
      reviewStatus(r,repairStages),`<button data-repair="${r.id}">查看</button>`,equipmentStatusTone(r)
@@ -414,9 +609,8 @@ async function repairsPage() {
    enhanceLotPickers(list);
   }
   draw();
-  list.onchange=e=>{if(e.target.id==='repair-year') selectedYear=e.target.value;};
+  bindEquipmentExport(list,()=>equipmentExport('年度维修记录 / Annual repair work orders',orders,repairDocument,{yearOf:r=>r.annual_year}));
   list.onclick = e => {
-   if(e.target.closest('#repair-print-year')) return equipmentExport('年度维修记录 / Annual repair work orders',orders.filter(r=>yearOf(r)===selectedYear),repairDocument,selectedYear);
    const tab = e.target.closest('[data-closed]');
    if (tab) { closed=tab.dataset.closed==='true'; draw(); return; }
    const button = e.target.closest('[data-repair]');
@@ -441,7 +635,23 @@ function repairSections(r,lang) {
  ];
 }
 function repairDocument(rows,lang,title) {
- return workOrderDocument(rows,lang,title,repairSections);
+ return workOrderDocument(rows,lang,title,r=>{
+  const events=r.history||[];
+  const requestEvent=events.find(h=>h.kind==='request');
+  const requested=loggedAction(requestEvent,r.created_by,r.created);
+  const latest=events.findLast(h=>h.kind==='submit');
+  const matches=latest && latest.note===`维修内容：${r.work}\n原因分析：${r.cause}\n预防措施：${r.prevention}`
+   && loggedAction(latest,r.repaired_by,r.repaired);
+  const verified=events.some(h=>h.kind==='pass' && loggedAction(h,r.verified_by,r.verified));
+  const [,repair,verification]=repairSections(r,lang);
+  const request=['工单信息 / Work order',[
+   ['状态 / Status',reviewStatus(r,repairStages,lang)],['地点 / Location',r.location],
+   ['报修人 / Requested by',requested?null:r.created_by],['报修时间 / Requested on',requested?null:businessTime(r.created)],
+   ['问题描述 / Issue',requestEvent?null:r.issue,true]
+  ]];
+  // Older orders can have work or verification details without corresponding events.
+  return [request,...(matches?[]:[repair]),...(verified?[]:[[verification[0],verification[1].slice(1)]])];
+ });
 }
 function repairFacts(r) {
  return equipmentFacts(repairSections(r,'zh').flatMap(([,fields])=>fields),'zh');
